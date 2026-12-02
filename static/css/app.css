@@ -140,6 +140,11 @@ h1.big{font:700 clamp(32px,5cqw,44px)/1.08 var(--display);letter-spacing:-.025em
 /* tracklist */
 .tl-head,.row{display:grid;grid-template-columns:44px minmax(0,6fr) minmax(0,3fr) 44px 64px 40px;align-items:center;gap:10px;padding:0 10px}
 .tl.no-album .tl-head,.tl.no-album .row{grid-template-columns:44px minmax(0,1fr) 44px 64px 40px}
+.tl.has-added .tl-head,.tl.has-added .row{grid-template-columns:44px minmax(0,6fr) minmax(0,3fr) 108px 44px 64px 40px}
+.row .added{color:var(--dim);font-size:13px;white-space:nowrap}
+.tl-head .th{display:inline-flex;align-items:center;gap:5px;padding:0;font:inherit;color:inherit;background:none;cursor:pointer}
+.tl-head .th:hover,.tl-head .th.on{color:var(--text)}
+.tl-head .th .arrow{font-size:8px;opacity:.85}
 .tl-head{height:32px;color:var(--faint);font-size:12px;font-weight:500;border-bottom:1px solid var(--line);margin-bottom:4px}
 .row{height:56px;position:relative;cursor:default;user-select:none;border-radius:8px}
 .row:hover{background:var(--hover)}
@@ -394,6 +399,8 @@ body.has-sel .toasts{bottom:calc(var(--dockh) + 90px)}
 .chip:hover{filter:brightness(1.15)}
 .chip.on{background:var(--text);color:#111}
 .toasts{position:fixed;left:calc(50% + var(--sidew) / 2);bottom:108px;transform:translateX(-50%);display:grid;gap:8px;z-index:70;justify-items:center;pointer-events:none}
+.toast.has-act{pointer-events:auto}
+.toast .toast-act{margin-left:14px;padding:0;font:inherit;font-weight:700;color:inherit;text-decoration:underline;cursor:pointer}
 .toast{background:rgba(245,245,247,.96);color:#111;font-weight:600;padding:10px 18px;border-radius:99px;box-shadow:0 10px 30px rgba(0,0,0,.5);animation:pop .25s ease-out;font-size:13.5px}
 @keyframes pop{from{opacity:0;transform:translateY(10px)}}
 
@@ -412,8 +419,8 @@ body.has-sel .toasts{bottom:calc(var(--dockh) + 90px)}
 @media(max-width:820px){.stage{grid-template-columns:1fr}.stage-info{display:none}}
 @container (max-width:700px){
   .view{padding-left:18px;padding-right:18px}
-  .tl-head,.row,.tl.no-album .tl-head,.tl.no-album .row{grid-template-columns:34px minmax(0,1fr) 40px 52px 32px;gap:6px;padding:0 4px}
-  .alb{display:none}
+  .tl-head,.row,.tl.no-album .tl-head,.tl.no-album .row,.tl.has-added .tl-head,.tl.has-added .row{grid-template-columns:34px minmax(0,1fr) 40px 52px 32px;gap:6px;padding:0 4px}
+  .alb,.added{display:none}
   .hero{gap:16px}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

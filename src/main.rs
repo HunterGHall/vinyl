@@ -107,6 +107,14 @@ impl SavedWindow {
     }
 }
 
+#[cfg(all(feature = "desktop", windows))]
+fn add_thumb_buttons(hwnd: isize, playing: bool) {
+    match system::thumbbar::add_buttons(hwnd, playing) {
+        Ok(()) => store::info("Taskbar buttons added"),
+        Err(e) => store::warn(format!("Taskbar buttons not added: {e}")),
+    }
+}
+
 #[cfg(feature = "desktop")]
 fn run_desktop() -> Result<(), String> {
     use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize, Size};
@@ -128,15 +136,22 @@ fn run_desktop() -> Result<(), String> {
 
     // The page draws its own title bar (drag area + minimize/maximize/close) and tells us what
     // the user did through the webview's IPC channel.
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     enum Cmd {
         Drag,
         Minimize,
         ToggleMaximize,
         Close,
+        /// What is playing, reported by the page: sets the window title and the taskbar Play/Pause button.
+        NowPlaying { playing: bool, label: String },
+        /// A taskbar thumbnail button was pressed (or the taskbar button was (re)created).
+        #[cfg(windows)]
+        Thumb(system::thumbbar::Event),
     }
     let event_loop = EventLoopBuilder::<Cmd>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    #[cfg(windows)]
+    let thumb_proxy = event_loop.create_proxy();
     let icon = load_icon();
     let mut builder = WindowBuilder::new()
         .with_title("Vinyl")
@@ -170,12 +185,27 @@ fn run_desktop() -> Result<(), String> {
     let mut context = WebContext::new(Some(store::paths().data.join("webview")));
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_ipc_handler(move |req| {
-            let cmd = match req.body().as_str() {
+            let body = req.body().as_str();
+            let cmd = match body {
                 "drag" => Cmd::Drag,
                 "min" => Cmd::Minimize,
                 "max" => Cmd::ToggleMaximize,
                 "close" => Cmd::Close,
-                _ => return,
+                _ => match body.strip_prefix("np\t") {
+                    // "np<TAB>1<TAB>Title<TAB>Artist": playing flag, then what to show in the title
+                    Some(rest) => {
+                        let mut f = rest.splitn(3, '\t');
+                        let playing = f.next() == Some("1");
+                        let (title, artist) = (f.next().unwrap_or("").trim(), f.next().unwrap_or("").trim());
+                        let label = match (playing && !title.is_empty(), artist.is_empty()) {
+                            (false, _) => "Vinyl".to_string(),
+                            (true, true) => title.to_string(),
+                            (true, false) => format!("{title} \u{2014} {artist}"),
+                        };
+                        Cmd::NowPlaying { playing, label }
+                    }
+                    None => return,
+                },
             };
             let _ = proxy.send_event(cmd);
         })
@@ -190,6 +220,19 @@ fn run_desktop() -> Result<(), String> {
         use wry::WebViewBuilderExtUnix;
         builder.build_gtk(window.default_vbox().ok_or("no gtk window")?).map_err(|e| e.to_string())?
     };
+
+    // Taskbar thumbnail buttons (Previous / Play-Pause / Next) under the window's taskbar preview.
+    #[cfg(windows)]
+    let hwnd = {
+        use tao::platform::windows::WindowExtWindows;
+        let hwnd = window.hwnd();
+        system::thumbbar::init(hwnd, move |ev| {
+            let _ = thumb_proxy.send_event(Cmd::Thumb(ev));
+        });
+        hwnd
+    };
+    #[cfg(windows)]
+    let mut now_playing = false;
 
     // Remember the window's place. Moves and resizes only mark it as changed; once things have been
     // quiet for a moment (so the OS has finished maximizing, snapping, etc.) it reads the final state.
@@ -234,6 +277,37 @@ fn run_desktop() -> Result<(), String> {
             Event::UserEvent(Cmd::Drag) => {
                 let _ = window.drag_window();
             }
+            Event::UserEvent(Cmd::NowPlaying { playing, label }) => {
+                window.set_title(&label); // what Alt+Tab and the taskbar show
+                #[cfg(windows)]
+                {
+                    now_playing = playing;
+                    system::thumbbar::set_playing(hwnd, playing);
+                }
+                #[cfg(not(windows))]
+                let _ = playing;
+            }
+            #[cfg(windows)]
+            Event::UserEvent(Cmd::Thumb(ev)) => {
+                use system::thumbbar::Event as Thumb;
+                let key = match ev {
+                    Thumb::Ready => {
+                        add_thumb_buttons(hwnd, now_playing);
+                        None
+                    }
+                    Thumb::Prev => Some("prev"),
+                    Thumb::PlayPause => Some("play_pause"),
+                    Thumb::Next => Some("next"),
+                };
+                if let Some(key) = key {
+                    // the page runs the same code as for the media keys
+                    let _ = _webview.evaluate_script(&format!("window.__thumb && window.__thumb('{key}')"));
+                }
+            }
+            // The taskbar button usually exists before the "created" message can reach us, so also add the
+            // buttons as soon as the loop is running (Windows ignores a second add on the same button).
+            #[cfg(windows)]
+            Event::NewEvents(tao::event::StartCause::Init) => add_thumb_buttons(hwnd, now_playing),
             Event::UserEvent(Cmd::Minimize) => window.set_minimized(true),
             Event::UserEvent(Cmd::ToggleMaximize) => window.set_maximized(!window.is_maximized()),
             _ => {}

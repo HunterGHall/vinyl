@@ -47,7 +47,7 @@ const ICON = {
 
 const S = {
   tracks: [], by: new Map(), likes: new Map(), history: [], playlists: [],
-  ver: 0, cache: {}, lists: {}, sort: lsGet('vinyl.sort', 'added'), libFilter: 'all',
+  ver: 0, cache: {}, lists: {}, sort: lsGet('vinyl.sort', 'added'), sortDir: lsGet('vinyl.sortDir', null), libFilter: 'all',
   recs: lsGet('vinyl.recs', null), q: '', web: new Map(), pv: new Map(), webItems: {}, picked: new Set(), jobs: [], np: lsGet('vinyl.np', false), lyrics: lsGet('vinyl.lyrics', true),
 };
 const P = { order: [], pos: -1, ctx: [], userQ: [], shuffle: false, repeat: 'off', cur: null, recorded: false, vol: 70, label: '' };
@@ -70,13 +70,24 @@ const hash32 = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h =
 const rng = seed => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const shuffled = (arr, r = Math.random) => { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
-/* One toast per message: repeating it (clicking "Check for updates" over and over) restarts the same toast instead of stacking another. */
-function toast(msg) {
+/* One toast per message: repeating it (clicking "Check for updates" over and over) restarts the same toast instead of
+   stacking another. `retry` adds a Retry button (and keeps the toast up longer) for errors that can simply be tried again. */
+function toast(msg, { retry = null } = {}) {
   const box = $('#toasts');
-  let el = [...box.children].find(t => t.textContent === msg);
+  let el = [...box.children].find(t => t.dataset.msg === msg);
   if (el) { clearTimeout(el._t); el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; }
-  else { el = document.createElement('div'); el.className = 'toast'; el.textContent = msg; box.append(el); }
-  el._t = setTimeout(() => el.remove(), 2800);
+  else {
+    el = document.createElement('div'); el.className = 'toast'; el.dataset.msg = msg;
+    const text = document.createElement('span'); text.textContent = msg; el.append(text);
+    box.append(el);
+  }
+  const old = el.querySelector('.toast-act'); if (old) old.remove();
+  if (retry) {
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'toast-act'; btn.textContent = 'Retry';
+    btn.onclick = () => { el.remove(); retry(); };
+    el.append(btn); el.classList.add('has-act');
+  }
+  el._t = setTimeout(() => el.remove(), retry ? 7000 : 2800);
 }
 
 /* ------------------------------------------------------------------ data */
@@ -128,7 +139,7 @@ async function toggleLike(id, force) {
   syncHearts();
   renderLibrary();
   try { await api(`/api/likes/${enc(id)}`, { method: want ? 'PUT' : 'DELETE' }); }
-  catch (e) { if (want) S.likes.delete(id); else S.likes.set(id, Date.now() / 1000); syncHearts(); toast("Couldn't update Liked Songs"); return; }
+  catch (e) { if (want) S.likes.delete(id); else S.likes.set(id, Date.now() / 1000); syncHearts(); toast("Couldn't update Liked Songs", { retry: () => toggleLike(id, want) }); return; }
   toast(want ? 'Added to Liked Songs' : 'Removed from Liked Songs');
   if (route.name === 'liked') renderRoute(true);
 }
@@ -519,6 +530,7 @@ function heartBtn(id, extra = '') {
 const artistLink = t => `<a href="#/artist/${enc(primaryArtist(t.artist))}">${esc(t.artist || 'Unknown artist')}</a>`;
 
 function renderBarTrack() {
+  syncShell();
   const t = P.cur, el = $('#bar-track');
   if (!t) { el.innerHTML = '<div class="disc"><div class="label"></div></div><div class="txt"><div class="empty-note">Nothing playing</div></div>'; return; }
   const cover = t.cover ? `background-image:url('${esc(t.cover)}')` : `background:hsl(${hueOf(t)} 45% 34%)`;
@@ -592,12 +604,13 @@ function highlightLyric(c) {
 
 function regList(ids) { const k = 'l' + Object.keys(S.lists).length; S.lists[k] = ids; return k; }
 
-function rowHTML(id, i, key, { album = true, removeFrom = null, n = i + 1, queueSec = null } = {}) {
+function rowHTML(id, i, key, { album = true, removeFrom = null, n = i + 1, queueSec = null, added = false } = {}) {
     const t = trackOf(id); if (!t) return '';
     return `<div class="row ${P.cur?.id === id ? 'now' : ''}" data-id="${esc(id)}" data-list="${key}" data-i="${i}">
       <div class="num"><span class="n">${n}</span><span class="eq"><i></i><i></i><i></i></span><svg class="p" viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg><svg class="pa" viewBox="0 0 24 24"><path d="M6 4.5h4v15H6zM14 4.5h4v15h-4z"/></svg></div>
       <div class="title">${artHTML(t)}<div class="txt"><div class="tt">${esc(t.title)}</div><div class="ta">${artistLink(t)}</div></div></div>
       ${album ? `<div class="alb">${t.album ? `<a href="${albumHref(t)}">${esc(t.album)}</a>` : ''}</div>` : ''}
+      ${added ? `<div class="added">${fmtDate(t.added)}</div>` : ''}
       ${heartBtn(id)}
       <div class="dur">${fmt(t.duration)}</div>
       ${queueSec
@@ -616,10 +629,19 @@ function previewRows(items) {
   return `<div class="tl">${tlHead(true)}${items.map((it, i) => webRowHTML(it, i + 1, key, i)).join('')}</div>`;
 }
 const tlHead = album => `<div class="tl-head"><div style="text-align:center">#</div><div>Title</div>${album ? '<div class="alb">Album</div>' : ''}<div></div><div style="text-align:right">Time</div><div></div></div>`;
-function trackRows(ids, { album = true, removeFrom = null, sort = '', queueSec = null } = {}) {
+/* Column header button for a sortable column; the active one shows an arrow, and clicking it again reverses. */
+function sortTh(key, label) {
+  const on = S.sort === key, dir = sortDirNow();
+  return `<button class="th ${on ? 'on' : ''}" type="button" data-act="sort" data-sort="${key}" ${on ? `aria-sort="${dir === 'asc' ? 'ascending' : 'descending'}"` : ''}>${label}${on ? `<span class="arrow" aria-hidden="true">${dir === 'asc' ? '▲' : '▼'}</span>` : ''}</button>`;
+}
+function trackRows(ids, { album = true, removeFrom = null, sort = '', queueSec = null, songs = false } = {}) {
   const key = regList(ids);
-  const rows = ids.map((id, i) => rowHTML(id, i, key, { album, removeFrom, queueSec })).join('');
-  return `<div class="tl ${album ? '' : 'no-album'}" ${sort ? `data-sort="${esc(sort)}"` : ''}><div class="tl-head"><div style="text-align:center">#</div><div>Title</div>${album ? '<div class="alb">Album</div>' : ''}<div></div><div style="text-align:right">Time</div><div></div></div>${rows}</div>`;
+  const rows = ids.map((id, i) => rowHTML(id, i, key, { album, removeFrom, queueSec, added: songs })).join('');
+  // the Songs page has clickable column headers and a Date added column
+  const head = songs
+    ? `<div class="tl-head"><div style="text-align:center">#</div><div>${sortTh('title', 'Title')}</div>${album ? `<div class="alb">${sortTh('album', 'Album')}</div>` : ''}<div class="added">${sortTh('added', 'Date added')}</div><div></div><div style="text-align:right">${sortTh('duration', 'Time')}</div><div></div></div>`
+    : `<div class="tl-head"><div style="text-align:center">#</div><div>Title</div>${album ? '<div class="alb">Album</div>' : ''}<div></div><div style="text-align:right">Time</div><div></div></div>`;
+  return `<div class="tl ${album ? '' : 'no-album'} ${songs ? 'has-added' : ''}" ${sort ? `data-sort="${esc(sort)}"` : ''}>${head}${rows}</div>`;
 }
 
 function card({ kind, key, art, title, sub, round = false, href = '', playKey = '' }) {
@@ -1155,19 +1177,27 @@ function renderArtist(name) {
   tint(ids);
 }
 
-const SORT_BY = { added: (a, b) => b.added - a.added, title: (a, b) => a.title.localeCompare(b.title), artist: (a, b) => (a.artist || '').localeCompare(b.artist || '') || a.title.localeCompare(b.title), plays: (a, b) => (b.plays || 0) - (a.plays || 0) };
+const DEFAULT_DIR = { added: 'desc', title: 'asc', artist: 'asc', plays: 'desc', album: 'asc', duration: 'asc' }; // what the first click on each column gives
+const sortDirNow = () => S.sortDir || DEFAULT_DIR[S.sort] || 'desc';
+function setSort(key) { // a new column starts in its natural direction; the active one reverses
+  if (S.sort === key) S.sortDir = sortDirNow() === 'asc' ? 'desc' : 'asc'; else { S.sort = key; S.sortDir = DEFAULT_DIR[key] || 'desc'; }
+  lsSet('vinyl.sort', S.sort); lsSet('vinyl.sortDir', S.sortDir); renderRoute(true);
+}
+const fmtDate = secs => secs ? new Date(secs * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+const SORT_BY = { album: (a, b) => (a.album || '').localeCompare(b.album || '') || a.title.localeCompare(b.title), duration: (a, b) => (a.duration || 0) - (b.duration || 0), added: (a, b) => b.added - a.added, title: (a, b) => a.title.localeCompare(b.title), artist: (a, b) => (a.artist || '').localeCompare(b.artist || '') || a.title.localeCompare(b.title), plays: (a, b) => (b.plays || 0) - (a.plays || 0) };
 const sortIds = (ids, by) => SORT_BY[by] ? ids.map(trackOf).filter(Boolean).sort(SORT_BY[by]).map(t => t.id) : ids;
 const plSortOf = pid => lsGet('vinyl.plSort', {})[pid] || 'custom';
 function renderLibrary_() {
   const sorts = { added: 'Recently added', title: 'Title', artist: 'Artist', plays: 'Most played' };
   let ts = S.tracks.slice();
   ts.sort(SORT_BY[S.sort] || SORT_BY.added);
+  if (sortDirNow() !== (DEFAULT_DIR[S.sort] || 'desc')) ts.reverse();
   const ids = ts.map(t => t.id);
   $('#view').innerHTML = `<h1 class="big">Your songs</h1><div class="meta note" style="margin-top:6px">${plural(ids.length, 'song')} · ${fmtLong(totalDur(ids))}</div>
     <div class="actions" style="margin-top:10px"><button class="go lg" data-act="play-ids" data-key="all" aria-label="Play all">${ICON.play}</button>
     ${Object.entries(sorts).map(([k, v]) => `<button class="chip ${S.sort === k ? 'on' : ''}" data-act="sort" data-sort="${k}">${v}</button>`).join('')}</div>
     <div class="note" style="margin-bottom:6px">Drag songs or folders in from your computer, or drag a song onto a playlist in the sidebar. Ctrl or Shift click selects several. <a href="#/add" style="text-decoration:underline">Add from a link</a></div>
-    ${ids.length ? trackRows(ids) : `<div class="empty"><b>No songs yet</b><div class="drop" style="justify-content:center"><button class="pill-btn" data-act="add-songs">Add songs from this computer</button><button class="pill-btn ghost" data-act="goto-add">Add from a link</button></div></div>`}`;
+    ${ids.length ? trackRows(ids, { songs: true }) : `<div class="empty"><b>No songs yet</b><div class="drop" style="justify-content:center"><button class="pill-btn" data-act="add-songs">Add songs from this computer</button><button class="pill-btn ghost" data-act="goto-add">Add from a link</button></div></div>`}`;
   $('#view').style.setProperty('--hue', '#3a2a22');
 }
 
@@ -1338,7 +1368,7 @@ async function startJob(label, body, { quiet = false } = {}) {
   } catch (e) { job.status = 'error'; job.error = e.message; }
   renderJobs();
   if (job.status === 'done') { if (!quiet) toast(`Added ${label}`); await loadAll(); renderLibrary(); if (['home', 'library', 'liked'].includes(route.name)) renderRoute(true); }
-  else toast(`Couldn't add ${label}`);
+  else toast(`Couldn't add ${label}`, { retry: () => startJob(label, body, { quiet }) });
   return job;
 }
 
@@ -1401,7 +1431,7 @@ async function likeMany(ids) {
   try {
     await Promise.all(todo.map(id => api(`/api/likes/${enc(id)}`, { method: 'PUT' })));
     toast(todo.length > 1 ? `${todo.length} songs added to Liked Songs` : 'Added to Liked Songs');
-  } catch { todo.forEach(id => S.likes.delete(id)); syncHearts(); toast("Couldn't update Liked Songs"); }
+  } catch { todo.forEach(id => S.likes.delete(id)); syncHearts(); toast("Couldn't update Liked Songs", { retry: () => likeMany(ids) }); }
   if (route.name === 'liked') renderRoute(true);
 }
 async function dropSongs(target, ids) {
@@ -1714,10 +1744,11 @@ function trackMenu(id, x, y, fromPl) {
 async function refreshLyrics(t) {
   let res;
   try { res = await api(`/api/tracks/${enc(t.id)}/lyrics?refresh=1`); }
-  catch (e) { toast(e.message); return; }
+  catch (e) { toast(e.message, { retry: () => refreshLyrics(t) }); return; }
   lyricCache.set(t.id, res);
   if (P.cur?.id === t.id) loadLyrics(t); // showing this song: redraw from the new copy
-  toast({ found: 'Lyrics updated', none: 'No lyrics found for this song', instrumental: 'Marked as instrumental', disabled: 'Lyrics are turned off in Settings', error: "Couldn't reach the lyrics service" }[res.status] || 'Lyrics updated');
+  toast({ found: 'Lyrics updated', none: 'No lyrics found for this song', instrumental: 'Marked as instrumental', disabled: 'Lyrics are turned off in Settings', error: "Couldn't reach the lyrics service" }[res.status] || 'Lyrics updated',
+    res.status === 'error' ? { retry: () => refreshLyrics(t) } : {});
 }
 async function copyText(text, done = 'Copied') {
   try { await navigator.clipboard.writeText(text); }
@@ -1896,7 +1927,7 @@ async function addToPlaylist(pid, ids) {
   const have = new Set(pl?.track_ids || []), fresh = ids.filter(id => !have.has(id)), dupes = ids.length - fresh.length;
   if (!fresh.length) { toast(ids.length === 1 ? `Already in ${name}` : `All ${ids.length} songs are already in ${name}`); return; }
   try { await api(`/api/playlists/${pid}/tracks`, { method: 'POST', body: { track_ids: fresh } }); }
-  catch (e) { toast(e.message); return; }
+  catch (e) { toast(e.message, { retry: () => addToPlaylist(pid, ids) }); return; }
   await refreshPlaylists();
   toast(dupes ? `Added ${plural(fresh.length, 'song')} to ${name} · ${dupes} already there` : `Added to ${name}`);
   if (route.name === 'playlist' && route.arg === pid) renderRoute(true);
@@ -2101,7 +2132,7 @@ document.addEventListener('click', async e => {
       case 'source-menu': sourceMenu(d.play, r.left, r.bottom + 4); return;
       case 'playlist-menu': playlistMenu(d.id, r.left, r.bottom + 4); return;
       case 'goto-add': go('#/add'); return;
-      case 'sort': S.sort = d.sort; lsSet('vinyl.sort', S.sort); renderRoute(true); return;
+      case 'sort': setSort(d.sort); return;
       case 'pl-sort': { const all = lsGet('vinyl.plSort', {}); if (d.sort === 'custom') delete all[d.pid]; else all[d.pid] = d.sort; lsSet('vinyl.plSort', all); renderRoute(true); return; }
       case 'queue-remove': queueRemove(d.sec, +d.i); return;
       case 'clear-queue': P.userQ = []; renderRoute(true); renderNP(); saveStateSoon(); return;
@@ -2228,6 +2259,24 @@ if (window.ipc) {
 
 /* Keyboard media keys, also while Vinyl is in the background. The desktop app grabs them
    system-wide and the server hands the presses over; in a browser this does nothing. */
+/* The desktop window shows what is playing in its title (Alt+Tab, taskbar) and has Previous / Play-Pause / Next
+   buttons in the taskbar preview. The page reports the state, and the window calls __thumb for a button press. */
+let shellSent = '';
+function syncShell() {
+  if (!window.ipc) return; // a plain browser has no window to tell
+  const t = P.cur, playing = !!t && !audio.paused, clean = x => String(x || '').replace(/[\t\r\n]+/g, ' ').trim();
+  const msg = `np\t${playing ? 1 : 0}\t${clean(t?.title)}\t${clean(t?.artist)}`;
+  if (msg === shellSent) return;
+  shellSent = msg; window.ipc.postMessage(msg);
+}
+['play', 'pause', 'ended', 'emptied'].forEach(ev => audio.addEventListener(ev, syncShell));
+const mediaKey = k => {
+  if (k === 'play_pause') togglePlay();
+  else if (k === 'next') next(false);
+  else if (k === 'prev') prev();
+  else if (k === 'stop') audio.pause();
+};
+window.__thumb = mediaKey;
 async function mediaKeyLoop() {
   let idle = 0, errors = 0;
   for (;;) {
@@ -2236,12 +2285,7 @@ async function mediaKeyLoop() {
       errors = 0;
       if (!r.enabled) { if (++idle >= 3) return; await new Promise(res => setTimeout(res, 2500)); continue; }
       idle = 0;
-      for (const k of r.keys) {
-        if (k === 'play_pause') togglePlay();
-        else if (k === 'next') next(false);
-        else if (k === 'prev') prev();
-        else if (k === 'stop') audio.pause();
-      }
+      for (const k of r.keys) mediaKey(k);
     } catch { if (++errors >= 10) return; await new Promise(res => setTimeout(res, 3000)); }
   }
 }

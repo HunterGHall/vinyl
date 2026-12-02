@@ -3,4 +3,6 @@
 pub mod deps;
 pub mod mediakeys;
 pub mod open;
+#[cfg(all(windows, feature = "desktop"))]
+pub mod thumbbar;
 pub mod update;
