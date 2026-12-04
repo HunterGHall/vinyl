@@ -372,6 +372,10 @@ body.has-sel .toasts{bottom:calc(var(--dockh) + 90px)}
 .pick .pk-n{color:var(--dim);font-size:13px}
 .set-btns{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .pl-sorts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:2px 0 12px}
+.row[hidden]{display:none}
+.pl-find{margin-left:auto;width:200px;max-width:100%;padding:7px 14px;background:var(--surface);border:1px solid var(--line);border-radius:99px;color:var(--text);font:inherit;font-size:13px}
+.pl-find:focus{outline:0;border-color:var(--accent)}
+.pl-find-note{margin-top:10px}
 .pl-sorts .note{margin-left:6px;font-size:12.5px}
 .md a.md-link{cursor:pointer}
 .modal.wide{width:min(560px,100%)}

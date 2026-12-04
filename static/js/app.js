@@ -1114,7 +1114,7 @@ function renderPlaylist(id) {
   }
   const cover = `<div class="cover-wrap">${playlistArt(pl)}<button class="cover-btn" data-act="pl-cover" data-id="${esc(id)}">${ICON.image}<span>Change cover</span></button></div>`;
   const by = plSortOf(id), custom = by === 'custom';
-  const chips = ids.length > 1 ? `<div class="pl-sorts">${Object.entries({ custom: 'Custom order', added: 'Recently added', title: 'Title', artist: 'Artist', plays: 'Most played' }).map(([k, v]) => `<button class="chip ${by === k ? 'on' : ''}" data-act="pl-sort" data-pid="${esc(id)}" data-sort="${k}">${v}</button>`).join('')}${custom ? '' : '<span class="note">Switch to Custom order to drag songs around.</span>'}</div>` : '';
+  const chips = ids.length > 1 ? `<div class="pl-sorts">${Object.entries({ custom: 'Custom order', added: 'Recently added', title: 'Title', artist: 'Artist', plays: 'Most played' }).map(([k, v]) => `<button class="chip ${by === k ? 'on' : ''}" data-act="pl-sort" data-pid="${esc(id)}" data-sort="${k}">${v}</button>`).join('')}${custom ? '' : '<span class="note">Switch to Custom order to drag songs around.</span>'}<input class="pl-find" type="search" placeholder="Find in playlist" aria-label="Find in playlist" autocomplete="off"></div>` : '';
   const created = pl.created ? ` · Created ${new Date(pl.created * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}` : '';
   $('#view').innerHTML = `${heroHTML({ kind: 'Playlist', title: pl.name, art: cover, meta: `<b>${plural(ids.length, 'song')}</b>${ids.length ? ` · ${fmtLong(totalDur(ids))}` : ''}${created}` })}
     ${ids.length ? actionsHTML('playlist:' + id, { menu }) + chips + trackRows(ids, custom ? { removeFrom: id, sort: 'playlist:' + id } : { removeFrom: id }) : `<div class="actions">${menu}</div><div class="empty"><b>This playlist is empty</b>Add songs from any song's ••• menu, or pick from the recommendations below.</div>`}`;
@@ -2005,9 +2005,29 @@ $('#q').addEventListener('focus', () => { if (route.name !== 'search') location.
 
 /* -------------------------------------------------------------- interaction */
 
+/* ---- "Find in playlist": hides the rows that don't match; the rows stay in the page, so playing and selecting still work ---- */
+document.addEventListener('input', e => {
+  const box = e.target.closest?.('.pl-find'); if (!box) return;
+  const words = searchWords(box.value), rows = $$('#view .tl > .row[data-id]'), tl = $('#view .tl');
+  let shown = 0;
+  rows.forEach(r => {
+    const hide = words.length > 0 && !matchesAll(trackSearchText(trackOf(r.dataset.id) || {}), words);
+    r.hidden = hide; if (hide) r.classList.remove('sel'); else shown++;
+  });
+  if (tl) { // dragging to reorder would use positions among the visible rows, so it is off while a filter is on
+    if (words.length && tl.dataset.sort) { tl.dataset.sortOff = tl.dataset.sort; delete tl.dataset.sort; }
+    else if (!words.length && tl.dataset.sortOff) { tl.dataset.sort = tl.dataset.sortOff; delete tl.dataset.sortOff; }
+  }
+  let note = $('#view .pl-find-note');
+  if (!note && tl) { note = document.createElement('div'); note.className = 'pl-find-note note'; tl.after(note); }
+  if (note) note.textContent = words.length ? (shown ? `${shown} of ${rows.length} songs` : 'No songs in this playlist match.') : '';
+  updateSelBar();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && e.target.matches?.('.pl-find') && e.target.value) { e.target.value = ''; e.target.dispatchEvent(new Event('input', { bubbles: true })); e.stopPropagation(); } });
+
 /* ---- acting on a selection: Ctrl/Shift click (or Ctrl+A) picks songs, a bar offers what to do with them ---- */
 document.body.insertAdjacentHTML('beforeend', '<div class="selbar" id="selbar" role="toolbar" aria-label="Selected songs" hidden></div>');
-const selIds = () => [...new Set($$('#view .row.sel').map(r => r.dataset.id).filter(id => id && !id.startsWith('pv:') && trackOf(id)))];
+const selIds = () => [...new Set($$('#view .row.sel:not([hidden])').map(r => r.dataset.id).filter(id => id && !id.startsWith('pv:') && trackOf(id)))];
 function clearSel() { $$('.row.sel').forEach(r => r.classList.remove('sel')); updateSelBar(); }
 function updateSelBar() {
   const bar = $('#selbar'), ids = selIds();
@@ -2080,7 +2100,7 @@ function selAction(act, el) {
 document.addEventListener('keydown', e => {
   if (e.target.matches?.('input,textarea,select') || !$('#modal').hidden) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
-    const rows = $$('#view .row[data-id]'); if (!rows.length) return;
+    const rows = $$('#view .row[data-id]:not([hidden])'); if (!rows.length) return;
     e.preventDefault(); rows.forEach(r => r.classList.add('sel')); updateSelBar();
   } else if (e.key === 'Escape' && $$('.row.sel').length) clearSel();
 });
