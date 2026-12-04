@@ -108,8 +108,8 @@ impl SavedWindow {
 }
 
 #[cfg(all(feature = "desktop", windows))]
-fn add_thumb_buttons(hwnd: isize, playing: bool) {
-    match system::thumbbar::add_buttons(hwnd, playing) {
+fn add_thumb_buttons(hwnd: isize, state: system::thumbbar::State) {
+    match system::thumbbar::add_buttons(hwnd, state) {
         Ok(()) => store::info("Taskbar buttons added"),
         Err(e) => store::warn(format!("Taskbar buttons not added: {e}")),
     }
@@ -143,7 +143,7 @@ fn run_desktop() -> Result<(), String> {
         ToggleMaximize,
         Close,
         /// What is playing, reported by the page: sets the window title and the taskbar Play/Pause button.
-        NowPlaying { playing: bool, label: String },
+        NowPlaying { playing: bool, liked: bool, repeat: String, label: String },
         /// A taskbar thumbnail button was pressed (or the taskbar button was (re)created).
         #[cfg(windows)]
         Thumb(system::thumbbar::Event),
@@ -192,17 +192,22 @@ fn run_desktop() -> Result<(), String> {
                 "max" => Cmd::ToggleMaximize,
                 "close" => Cmd::Close,
                 _ => match body.strip_prefix("np\t") {
-                    // "np<TAB>1<TAB>Title<TAB>Artist": playing flag, then what to show in the title
+                    // "np<TAB>playing<TAB>liked<TAB>repeat<TAB>Title<TAB>Artist": the flags (1/0, off/all/one),
+                    // then what to show in the title
                     Some(rest) => {
-                        let mut f = rest.splitn(3, '\t');
+                        let mut f = rest.splitn(4, '\t');
                         let playing = f.next() == Some("1");
+                        let liked = f.next() == Some("1");
+                        let repeat = f.next().unwrap_or("off").to_string();
+                        let rest = f.next().unwrap_or("");
+                        let mut f = rest.splitn(2, '\t');
                         let (title, artist) = (f.next().unwrap_or("").trim(), f.next().unwrap_or("").trim());
                         let label = match (playing && !title.is_empty(), artist.is_empty()) {
                             (false, _) => "Vinyl".to_string(),
                             (true, true) => title.to_string(),
                             (true, false) => format!("{title} \u{2014} {artist}"),
                         };
-                        Cmd::NowPlaying { playing, label }
+                        Cmd::NowPlaying { playing, liked, repeat, label }
                     }
                     None => return,
                 },
@@ -232,7 +237,7 @@ fn run_desktop() -> Result<(), String> {
         hwnd
     };
     #[cfg(windows)]
-    let mut now_playing = false;
+    let mut thumb_state = system::thumbbar::State::default();
 
     // Remember the window's place. Moves and resizes only mark it as changed; once things have been
     // quiet for a moment (so the OS has finished maximizing, snapping, etc.) it reads the final state.
@@ -277,24 +282,26 @@ fn run_desktop() -> Result<(), String> {
             Event::UserEvent(Cmd::Drag) => {
                 let _ = window.drag_window();
             }
-            Event::UserEvent(Cmd::NowPlaying { playing, label }) => {
+            Event::UserEvent(Cmd::NowPlaying { playing, liked, repeat, label }) => {
                 window.set_title(&label); // what Alt+Tab and the taskbar show
                 #[cfg(windows)]
                 {
-                    now_playing = playing;
-                    system::thumbbar::set_playing(hwnd, playing);
+                    thumb_state = system::thumbbar::State { playing, liked, repeat: system::thumbbar::Repeat::parse(&repeat) };
+                    system::thumbbar::set_state(hwnd, thumb_state);
                 }
                 #[cfg(not(windows))]
-                let _ = playing;
+                let _ = (playing, liked, repeat);
             }
             #[cfg(windows)]
             Event::UserEvent(Cmd::Thumb(ev)) => {
                 use system::thumbbar::Event as Thumb;
                 let key = match ev {
                     Thumb::Ready => {
-                        add_thumb_buttons(hwnd, now_playing);
+                        add_thumb_buttons(hwnd, thumb_state);
                         None
                     }
+                    Thumb::Like => Some("like"),
+                    Thumb::Repeat => Some("repeat"),
                     Thumb::Prev => Some("prev"),
                     Thumb::PlayPause => Some("play_pause"),
                     Thumb::Next => Some("next"),
@@ -307,7 +314,7 @@ fn run_desktop() -> Result<(), String> {
             // The taskbar button usually exists before the "created" message can reach us, so also add the
             // buttons as soon as the loop is running (Windows ignores a second add on the same button).
             #[cfg(windows)]
-            Event::NewEvents(tao::event::StartCause::Init) => add_thumb_buttons(hwnd, now_playing),
+            Event::NewEvents(tao::event::StartCause::Init) => add_thumb_buttons(hwnd, thumb_state),
             Event::UserEvent(Cmd::Minimize) => window.set_minimized(true),
             Event::UserEvent(Cmd::ToggleMaximize) => window.set_maximized(!window.is_maximized()),
             _ => {}

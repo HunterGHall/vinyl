@@ -1,5 +1,5 @@
-//! Taskbar thumbnail buttons: Previous, Play/Pause and Next under the preview you get when you
-//! hover Vinyl's taskbar icon (Windows only; the buttons are the ones Spotify shows).
+//! Taskbar thumbnail buttons: Like, Previous, Play/Pause, Next and Repeat under the preview you
+//! get when you hover Vinyl's taskbar icon (Windows only).
 //!
 //! Windows hands out the buttons through the `ITaskbarList3` COM interface, which is called
 //! here directly through its vtable (the app has no `windows` crate dependency). Clicks arrive
@@ -16,14 +16,49 @@ use std::sync::Mutex;
 pub enum Event {
     /// The taskbar button exists (or was recreated): the buttons can be added.
     Ready,
+    Like,
     Prev,
     PlayPause,
     Next,
+    Repeat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    pub fn parse(s: &str) -> Repeat {
+        match s {
+            "all" => Repeat::All,
+            "one" => Repeat::One,
+            _ => Repeat::Off,
+        }
+    }
+}
+
+/// What the buttons should show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct State {
+    pub playing: bool,
+    pub liked: bool,
+    pub repeat: Repeat,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State { playing: false, liked: false, repeat: Repeat::Off }
+    }
 }
 
 const ID_PREV: u32 = 1;
 const ID_PLAY: u32 = 2;
 const ID_NEXT: u32 = 3;
+const ID_LIKE: u32 = 4;
+const ID_REPEAT: u32 = 5;
 
 const WM_COMMAND: u32 = 0x0111;
 const THBN_CLICKED: usize = 0x1800;
@@ -99,6 +134,8 @@ unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, wparam: usize, lparam: 
             ID_PREV => emit(Event::Prev),
             ID_PLAY => emit(Event::PlayPause),
             ID_NEXT => emit(Event::Next),
+            ID_LIKE => emit(Event::Like),
+            ID_REPEAT => emit(Event::Repeat),
             _ => {}
         }
     }
@@ -126,12 +163,29 @@ enum Glyph {
     Play,
     Pause,
     Next,
+    Heart,
+    HeartFilled,
+    Repeat,
+    RepeatOne,
 }
 
 fn in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
     let side = |p1: (f32, f32), p2: (f32, f32), p3: (f32, f32)| (p1.0 - p3.0) * (p2.1 - p3.1) - (p2.0 - p3.0) * (p1.1 - p3.1);
     let (d1, d2, d3) = (side(p, a, b), side(p, b, c), side(p, c, a));
     !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+}
+
+/// Inside the classic heart curve, `scale` 1.0 is the full size (smaller scales make the inner edge of the outline).
+fn in_heart(x: f32, y: f32, scale: f32) -> bool {
+    let (u, v) = ((x - 16.0) / (9.5 * scale), (17.0 - y) / (9.5 * scale) - if scale < 1.0 { 0.04 } else { 0.0 });
+    let a = u * u + v * v - 1.0;
+    a * a * a - u * u * v * v * v <= 0.0
+}
+
+/// Distance outside (positive) or inside (negative) a rounded rectangle centred at (16, 16).
+fn rounded_rect(x: f32, y: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let (qx, qy) = ((x - 16.0).abs() - (hx - r), (y - 16.0).abs() - (hy - r));
+    (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
 }
 
 fn inside(g: Glyph, x: f32, y: f32) -> bool {
@@ -141,11 +195,22 @@ fn inside(g: Glyph, x: f32, y: f32) -> bool {
         Glyph::Pause => bar(9.0, 14.5) || bar(17.5, 23.0),
         Glyph::Prev => bar(7.0, 10.5) || in_triangle((x, y), (25.0, 6.0), (25.0, 26.0), (12.0, 16.0)),
         Glyph::Next => bar(21.5, 25.0) || in_triangle((x, y), (7.0, 6.0), (7.0, 26.0), (20.0, 16.0)),
+        Glyph::HeartFilled => in_heart(x, y, 1.0),
+        Glyph::Heart => in_heart(x, y, 1.0) && !in_heart(x, y, 0.66),
+        Glyph::Repeat | Glyph::RepeatOne => {
+            // a rounded loop with an arrowhead where it is open at the top right and bottom left
+            let ring = rounded_rect(x, y, 11.5, 7.5, 4.5).abs() <= 1.4;
+            let gap = (x > 19.5 && y < 12.5) || (x < 12.5 && y > 19.5);
+            let arrows = in_triangle((x, y), (19.0, 4.2), (19.0, 12.8), (26.5, 8.5)) || in_triangle((x, y), (13.0, 19.2), (13.0, 27.8), (5.5, 23.5));
+            let one = matches!(g, Glyph::RepeatOne) && ((15.2..=16.9).contains(&x) && (12.0..=20.0).contains(&y) || in_triangle((x, y), (15.2, 12.0), (15.2, 14.8), (12.6, 14.8)));
+            (ring && !gap) || arrows || one
+        }
     }
 }
 
 /// The glyph as BGRA pixels: light fill with a soft dark edge, so it reads on a light or dark taskbar.
-fn render(g: Glyph) -> Vec<u8> {
+/// `dim` draws it greyed (used for "repeat is off").
+fn render(g: Glyph, dim: bool) -> Vec<u8> {
     let mut cover = [0f32; SIZE * SIZE];
     for py in 0..SIZE {
         for px in 0..SIZE {
@@ -161,6 +226,7 @@ fn render(g: Glyph) -> Vec<u8> {
         }
     }
     let mut out = vec![0u8; SIZE * SIZE * 4];
+    let (light, dark, strength) = if dim { (150.0, 28.0, 0.7) } else { (240.0, 28.0, 1.0) };
     for py in 0..SIZE {
         for px in 0..SIZE {
             let f = cover[py * SIZE + px];
@@ -171,8 +237,7 @@ fn render(g: Glyph) -> Vec<u8> {
                     near = near.max(cover[ny as usize * SIZE + nx as usize]);
                 }
             }
-            let alpha = f.max(0.55 * near);
-            let (light, dark) = (240.0, 28.0);
+            let alpha = f.max(0.55 * near) * strength;
             let c = (light * f + dark * (1.0 - f)) as u8;
             let o = (py * SIZE + px) * 4;
             out[o..o + 4].copy_from_slice(&[c, c, c, (alpha * 255.0) as u8]);
@@ -181,8 +246,8 @@ fn render(g: Glyph) -> Vec<u8> {
     out
 }
 
-fn make_icon(g: Glyph) -> isize {
-    let pixels = render(g);
+fn make_icon(g: Glyph, dim: bool) -> isize {
+    let pixels = render(g, dim);
     let mask = [0u8; SIZE * SIZE / 8]; // all zero: the colour bitmap's own alpha decides what shows
     unsafe {
         let color = CreateBitmap(SIZE as i32, SIZE as i32, 1, 32, pixels.as_ptr() as *const c_void);
@@ -197,12 +262,21 @@ fn make_icon(g: Glyph) -> isize {
 
 // ---------------------------------------------------------------- the taskbar list
 
-struct Taskbar {
-    list: *mut c_void,
+struct Icons {
     prev: isize,
     play: isize,
     pause: isize,
     next: isize,
+    heart: isize,
+    heart_on: isize,
+    repeat_off: isize,
+    repeat_all: isize,
+    repeat_one: isize,
+}
+
+struct Taskbar {
+    list: *mut c_void,
+    icons: Icons,
 }
 
 thread_local! {
@@ -234,8 +308,24 @@ fn button(id: u32, icon: isize, text: &str) -> ThumbButton {
     ThumbButton { mask: THB_ICON | THB_TOOLTIP | THB_FLAGS, id, bitmap: 0, icon, tip: tip(text), flags: 0 }
 }
 
-/// Adds the three buttons (call when `Event::Ready` arrives). `Err` carries the failing step and its HRESULT.
-pub fn add_buttons(hwnd: isize, playing: bool) -> Result<(), String> {
+impl Icons {
+    fn like(&self, st: State) -> ThumbButton {
+        if st.liked { button(ID_LIKE, self.heart_on, "Remove from Liked Songs") } else { button(ID_LIKE, self.heart, "Like") }
+    }
+    fn play(&self, st: State) -> ThumbButton {
+        if st.playing { button(ID_PLAY, self.pause, "Pause") } else { button(ID_PLAY, self.play, "Play") }
+    }
+    fn repeat(&self, st: State) -> ThumbButton {
+        match st.repeat {
+            Repeat::Off => button(ID_REPEAT, self.repeat_off, "Repeat: off"),
+            Repeat::All => button(ID_REPEAT, self.repeat_all, "Repeat: all"),
+            Repeat::One => button(ID_REPEAT, self.repeat_one, "Repeat: one"),
+        }
+    }
+}
+
+/// Adds the buttons (call when `Event::Ready` arrives). `Err` carries the failing step and its HRESULT.
+pub fn add_buttons(hwnd: isize, st: State) -> Result<(), String> {
     unsafe {
         CoInitializeEx(std::ptr::null_mut(), 2); // already initialised by the webview: S_FALSE, fine
         let mut list: *mut c_void = std::ptr::null_mut();
@@ -248,27 +338,34 @@ pub fn add_buttons(hwnd: isize, playing: bool) -> Result<(), String> {
         if hr < 0 {
             return Err(format!("HrInit failed (0x{:08X})", hr as u32));
         }
-        let tb = Taskbar { list, prev: make_icon(Glyph::Prev), play: make_icon(Glyph::Play), pause: make_icon(Glyph::Pause), next: make_icon(Glyph::Next) };
-        let buttons = [
-            button(ID_PREV, tb.prev, "Previous"),
-            if playing { button(ID_PLAY, tb.pause, "Pause") } else { button(ID_PLAY, tb.play, "Play") },
-            button(ID_NEXT, tb.next, "Next"),
-        ];
+        let icons = Icons {
+            prev: make_icon(Glyph::Prev, false),
+            play: make_icon(Glyph::Play, false),
+            pause: make_icon(Glyph::Pause, false),
+            next: make_icon(Glyph::Next, false),
+            heart: make_icon(Glyph::Heart, false),
+            heart_on: make_icon(Glyph::HeartFilled, false),
+            repeat_off: make_icon(Glyph::Repeat, true),
+            repeat_all: make_icon(Glyph::Repeat, false),
+            repeat_one: make_icon(Glyph::RepeatOne, false),
+        };
+        // left to right: Like, Previous, Play/Pause, Next, Repeat
+        let buttons = [icons.like(st), button(ID_PREV, icons.prev, "Previous"), icons.play(st), button(ID_NEXT, icons.next, "Next"), icons.repeat(st)];
         let add: AddButtons = std::mem::transmute(slot(list, SLOT_ADD_BUTTONS));
         let hr = add(list, hwnd, buttons.len() as u32, buttons.as_ptr());
-        TASKBAR.with(|t| *t.borrow_mut() = Some(tb));
+        TASKBAR.with(|t| *t.borrow_mut() = Some(Taskbar { list, icons }));
         if hr < 0 { Err(format!("ThumbBarAddButtons failed (0x{:08X})", hr as u32)) } else { Ok(()) }
     }
 }
 
-/// Switches the middle button between Play and Pause.
-pub fn set_playing(hwnd: isize, playing: bool) {
+/// Updates the buttons that change: Like, Play/Pause and Repeat.
+pub fn set_state(hwnd: isize, st: State) {
     TASKBAR.with(|t| {
         if let Some(tb) = t.borrow().as_ref() {
-            let b = if playing { button(ID_PLAY, tb.pause, "Pause") } else { button(ID_PLAY, tb.play, "Play") };
+            let changing = [tb.icons.like(st), tb.icons.play(st), tb.icons.repeat(st)];
             unsafe {
                 let update: UpdateButtons = std::mem::transmute(slot(tb.list, SLOT_UPDATE_BUTTONS));
-                update(tb.list, hwnd, 1, &b);
+                update(tb.list, hwnd, changing.len() as u32, changing.as_ptr());
             }
         }
     });
@@ -278,26 +375,49 @@ pub fn set_playing(hwnd: isize, playing: bool) {
 mod tests {
     use super::*;
 
+    const ALL: [Glyph; 8] = [Glyph::Prev, Glyph::Play, Glyph::Pause, Glyph::Next, Glyph::Heart, Glyph::HeartFilled, Glyph::Repeat, Glyph::RepeatOne];
+
     fn art(g: Glyph) -> Vec<String> {
-        let px = render(g);
+        let px = render(g, false);
         (0..SIZE)
             .step_by(2)
             .map(|y| (0..SIZE).map(|x| match px[(y * SIZE + x) * 4 + 3] { 0..=40 => ' ', 41..=200 => '.', _ => '#' }).collect())
             .collect()
     }
 
+    fn alpha(g: Glyph, x: usize, y: usize) -> u8 {
+        render(g, false)[(y * SIZE + x) * 4 + 3]
+    }
+
     #[test]
     fn glyphs_are_drawn_where_expected() {
-        let centre = |g: Glyph| render(g)[(16 * SIZE + 16) * 4 + 3];
-        assert!(centre(Glyph::Play) > 200, "play has ink at the centre");
-        assert!(centre(Glyph::Pause) < 100, "pause has a gap between its bars");
-        assert!(centre(Glyph::Prev) > 200);
-        assert!(centre(Glyph::Next) > 200);
+        assert!(alpha(Glyph::Play, 16, 16) > 200, "play has ink at the centre");
+        assert!(alpha(Glyph::Pause, 16, 16) < 100, "pause has a gap between its bars");
+        assert!(alpha(Glyph::Prev, 16, 16) > 200);
+        assert!(alpha(Glyph::Next, 16, 16) > 200);
+        // the filled heart is solid in the middle; the outline heart is hollow there but has ink on its edge
+        assert!(alpha(Glyph::HeartFilled, 16, 14) > 200);
+        assert!(alpha(Glyph::Heart, 16, 14) < 100);
+        assert!((0..SIZE).any(|x| alpha(Glyph::Heart, x, 14) > 200));
+        // repeat is a hollow loop; "repeat one" has the 1 in the middle
+        assert!(alpha(Glyph::Repeat, 16, 16) < 100);
+        assert!(alpha(Glyph::RepeatOne, 16, 16) > 200);
         // corners stay clear
-        for g in [Glyph::Prev, Glyph::Play, Glyph::Pause, Glyph::Next] {
-            assert_eq!(render(g)[3], 0);
+        for g in ALL {
+            assert_eq!(render(g, false)[3], 0);
         }
-        for g in [Glyph::Prev, Glyph::Play, Glyph::Pause, Glyph::Next] {
+    }
+
+    #[test]
+    fn dim_glyphs_are_fainter() {
+        let (lit, dim) = (render(Glyph::Repeat, false), render(Glyph::Repeat, true));
+        let sum = |v: &[u8]| v.chunks(4).map(|p| p[3] as u32).sum::<u32>();
+        assert!(sum(&dim) < sum(&lit));
+    }
+
+    #[test]
+    fn print_glyphs() {
+        for g in [Glyph::Heart, Glyph::HeartFilled, Glyph::Repeat, Glyph::RepeatOne] {
             println!("{}", art(g).join("\n"));
         }
     }
@@ -308,5 +428,13 @@ mod tests {
         // SetProgressValue, SetProgressState, RegisterTab, UnregisterTab, SetTabOrder, SetTabActive come first.
         assert_eq!(9 + 6, SLOT_ADD_BUTTONS);
         assert_eq!(SLOT_ADD_BUTTONS + 1, SLOT_UPDATE_BUTTONS);
+    }
+
+    #[test]
+    fn repeat_names_parse() {
+        assert_eq!(Repeat::parse("all"), Repeat::All);
+        assert_eq!(Repeat::parse("one"), Repeat::One);
+        assert_eq!(Repeat::parse("off"), Repeat::Off);
+        assert_eq!(Repeat::parse("anything else"), Repeat::Off);
     }
 }

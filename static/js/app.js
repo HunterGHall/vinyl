@@ -431,6 +431,7 @@ function startRadio(t) {
 }
 
 function syncControls() {
+  syncShell(); // the taskbar's Repeat button follows
   $('#b-shuffle').classList.toggle('on', P.shuffle);
   const rp = $('#b-repeat');
   rp.innerHTML = P.repeat === 'one' ? ICON.repeat1 : ICON.repeat;
@@ -465,7 +466,7 @@ $('#b-play').onclick = togglePlay;
 $('#b-next').onclick = () => next(false);
 $('#b-prev').onclick = prev;
 $('#b-shuffle').onclick = toggleShuffle;
-$('#b-repeat').onclick = () => { P.repeat = { off: 'all', all: 'one', one: 'off' }[P.repeat]; syncControls(); saveStateSoon(); };
+$('#b-repeat').onclick = () => cycleRepeat();
 $('#b-mute').onclick = () => { if (P.vol) { P.prevVol = P.vol; P.vol = 0; } else P.vol = P.prevVol || 70; applyVolume(); lsSet('vinyl.vol', P.vol); };
 $('#vol').oninput = e => { P.vol = +e.target.value; applyVolume(); lsSet('vinyl.vol', P.vol); };
 $('#seek').addEventListener('input', e => { seeking = true; e.target.style.setProperty('--p', e.target.value / 10 + '%'); $('#t-cur').textContent = fmt(e.target.value / 1000 * (audio.duration || 0)); });
@@ -537,6 +538,7 @@ function renderBarTrack() {
   el.innerHTML = `<div class="disc" title="Now playing"><div class="label" style="${cover}"></div></div><div class="txt"><div class="tt">${esc(t.title)}</div><div class="ta">${t.isPv ? `<span class="newtag">DOWNLOADING</span>${esc(t.artist)}` : artistLink(t)}</div></div>${heartBtn(t.id)}`;
 }
 function syncHearts() {
+  syncShell(); // the taskbar's Like button follows
   $$('.heart[data-id]').forEach(b => {
     const on = isLiked(b.dataset.id);
     b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
@@ -2281,17 +2283,21 @@ if (window.ipc) {
    system-wide and the server hands the presses over; in a browser this does nothing. */
 /* The desktop window shows what is playing in its title (Alt+Tab, taskbar) and has Previous / Play-Pause / Next
    buttons in the taskbar preview. The page reports the state, and the window calls __thumb for a button press. */
-let shellSent = '';
+var shellSent = ''; // var: syncShell can run before this line during start-up
 function syncShell() {
   if (!window.ipc) return; // a plain browser has no window to tell
   const t = P.cur, playing = !!t && !audio.paused, clean = x => String(x || '').replace(/[\t\r\n]+/g, ' ').trim();
-  const msg = `np\t${playing ? 1 : 0}\t${clean(t?.title)}\t${clean(t?.artist)}`;
+  const liked = !!t && !t.isPv && isLiked(t.id);
+  const msg = `np\t${playing ? 1 : 0}\t${liked ? 1 : 0}\t${P.repeat}\t${clean(t?.title)}\t${clean(t?.artist)}`;
   if (msg === shellSent) return;
   shellSent = msg; window.ipc.postMessage(msg);
 }
 ['play', 'pause', 'ended', 'emptied'].forEach(ev => audio.addEventListener(ev, syncShell));
+const cycleRepeat = () => { P.repeat = { off: 'all', all: 'one', one: 'off' }[P.repeat]; syncControls(); saveStateSoon(); };
 const mediaKey = k => {
-  if (k === 'play_pause') togglePlay();
+  if (k === 'like') { if (P.cur && !P.cur.isPv) toggleLike(P.cur.id); }
+  else if (k === 'repeat') cycleRepeat();
+  else if (k === 'play_pause') togglePlay();
   else if (k === 'next') next(false);
   else if (k === 'prev') prev();
   else if (k === 'stop') audio.pause();
