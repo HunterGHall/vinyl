@@ -8,7 +8,7 @@ from pathlib import Path
 from vinyl import library
 from vinyl.base import store, util
 from vinyl.music import download, lyrics
-from vinyl.system import deps
+from vinyl.system import deps, thumbbar
 
 
 class LibraryTests(unittest.TestCase):
@@ -105,3 +105,22 @@ class SpotifyAndYoutubeTests(unittest.TestCase):
     def test_missing_tools_are_explained(self):
         self.assertTrue(deps.friendly("Postprocessing: ffprobe and ffmpeg not found").startswith("ffmpeg is missing"))
         self.assertEqual(deps.friendly("HTTP Error 403"), "HTTP Error 403")
+
+
+class TaskbarTests(unittest.TestCase):
+    def test_button_clicks_are_recognised(self):
+        clicked = lambda ident: (0x1800 << 16) | ident
+        self.assertEqual(thumbbar.event_for(0x0111, clicked(thumbbar.ID_PLAY)), "play_pause")
+        self.assertEqual(thumbbar.event_for(0x0111, clicked(thumbbar.ID_LIKE)), "like")
+        self.assertIsNone(thumbbar.event_for(0x0111, thumbbar.ID_PLAY))
+
+    def test_glyphs_are_drawn_where_expected(self):
+        def alpha(glyph, x, y):
+            return thumbbar.render(glyph)[(y * thumbbar.SIZE + x) * 4 + 3]
+
+        self.assertGreater(alpha("play", 16, 16), 200)
+        self.assertLess(alpha("pause", 16, 16), 100)
+        self.assertGreater(alpha("heart_on", 16, 14), 200)
+        self.assertLess(alpha("heart", 16, 14), 100)
+        self.assertLess(alpha("repeat", 16, 16), 100)
+        self.assertGreater(alpha("repeat_one", 16, 16), 200)

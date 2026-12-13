@@ -178,6 +178,18 @@ def start_background_tasks() -> None:
     _spawn(flusher)
 
 
+def start_services() -> None:
+    """The background work the running app does. Measuring loudness runs ffmpeg over every new
+    song, so it waits for the first screen to load."""
+    start_background_tasks()
+
+    def later():
+        time.sleep(5)
+        scan_loudness_async()
+
+    _spawn(later)
+
+
 # ---------------- metadata (user-edited names) ----------------
 
 

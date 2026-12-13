@@ -2,8 +2,6 @@
 
 import os
 import sys
-import threading
-import time
 
 from . import library
 from .base import store
@@ -18,22 +16,11 @@ def port() -> int:
     return int(value) if value.isdigit() else DEFAULT_PORT
 
 
-def start_library() -> None:
-    library.start_background_tasks()
-
-    # measuring loudness runs ffmpeg over every new song: let the first screen load first
-    def later():
-        time.sleep(5)
-        library.scan_loudness_async()
-
-    threading.Thread(target=later, daemon=True).start()
-
-
 def run_web() -> None:
     from .server import routes
 
     server = routes.make_server(port())
-    start_library()
+    library.start_services()
     server.serve_forever()
 
 
