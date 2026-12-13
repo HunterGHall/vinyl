@@ -1,6 +1,6 @@
 __pycache__/
 *.pyc
-library/
-data/
+/library/
+/data/
 target/
 dist/

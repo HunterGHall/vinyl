@@ -1,0 +1,107 @@
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from vinyl import library
+from vinyl.base import store, util
+from vinyl.music import download, lyrics
+from vinyl.system import deps
+
+
+class LibraryTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="vinyl-test-"))
+        os.environ["MUSIC_HOME"] = str(self.home)
+        store.reset_paths()
+        self.lib = store.paths().library
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+        os.environ.pop("MUSIC_HOME", None)
+        store.reset_paths()
+
+    def test_names_come_from_the_filename_and_metadata_wins(self):
+        song = self.lib / "Artist - Title.mp3"
+        self.assertEqual(library.name_fields(song, {}), ("Title", "Artist"))
+        self.assertEqual(library.name_fields(song, {song.name: {"title": "T2"}}), ("T2", "Artist"))
+        self.assertEqual(library.name_fields(self.lib / "Loose.mp3", {}), ("Loose", ""))
+
+    def test_filenames_are_sanitized(self):
+        self.assertEqual(util.sanitize_filename('AC/DC: "Back?"'), "AC_DC_ _Back__")
+        self.assertEqual(util.sanitize_filename("   "), "track")
+
+    def test_ids_cannot_leave_the_library(self):
+        for bad in ("", "..", "../data/likes.json", "a/b.mp3", "a\\b.mp3", "C:\\x.mp3"):
+            self.assertIsNone(library.safe_track_path(bad), bad)
+        self.assertIsNotNone(library.safe_track_path("song.mp3"))
+
+    def test_broken_json_falls_back_to_the_backup(self):
+        path = store.paths().likes
+        store.write_json(path, [1])
+        store.write_json(path, [1, 2])
+        path.write_text("{not json", encoding="utf-8")
+        self.assertEqual(store.read_arr(path), [1])
+        self.assertTrue(path.with_name("likes.json.corrupt").exists())
+
+    def test_plays_are_counted_and_appended_to_history(self):
+        self.assertEqual(library.record_play("a.mp3"), 1)
+        self.assertEqual(library.record_play("a.mp3"), 2)
+        self.assertEqual([e["id"] for e in library.load_history()], ["a.mp3", "a.mp3"])
+        lines = store.paths().history.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 2)
+
+    def test_deleting_scrubs_every_record(self):
+        for name in ("a.mp3", "b.mp3"):
+            (self.lib / name).write_bytes(b"x")
+        playlist = library.create_playlist_record("P")
+        for name in ("a.mp3", "b.mp3"):
+            library.add_track_to_playlist_record(playlist["id"], name)
+        library.set_liked("a.mp3", True)
+        library.record_play("a.mp3")
+        self.assertEqual(library.delete_tracks(["a.mp3", "../x"]), 1)
+        self.assertEqual(library.load_playlists()[0]["track_ids"], ["b.mp3"])
+        self.assertEqual(library.load_likes(), [])
+        self.assertEqual(library.load_history(), [])
+        self.assertNotIn("a.mp3", library.load_stats())
+
+    def test_source_keys(self):
+        self.assertEqual(library.source_key("https://youtu.be/abcdefghijk"), "yt:abcdefghijk")
+        self.assertEqual(library.source_key("https://open.spotify.com/intl-de/track/Ab12"), "spotify:Ab12")
+        self.assertIsNone(library.source_key("https://example.com"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class LyricsTests(unittest.TestCase):
+    def test_titles_and_artists_are_cleaned_for_lookup(self):
+        self.assertEqual(lyrics.clean_title("Song (feat. X) - Remastered 2011"), "Song")
+        self.assertEqual(lyrics.first_artist("A & B feat. C"), "A")
+
+    def test_timed_lines_are_parsed_and_sorted(self):
+        self.assertEqual(
+            lyrics.parse_lrc("[00:12.50]second\n[00:01.00][00:20.00]twice\nno stamp"),
+            [{"t": 1.0, "text": "twice"}, {"t": 12.5, "text": "second"}, {"t": 20.0, "text": "twice"}],
+        )
+
+    def test_the_closest_length_with_timed_lyrics_is_picked(self):
+        def entry(duration, synced):
+            return {"trackName": "Song", "artistName": "A", "duration": duration, "plainLyrics": "x", "syncedLyrics": synced}
+
+        results = [entry(200, ""), entry(201, "[00:01.00]x"), entry(240, "[00:01.00]x")]
+        best, diff, tier = lyrics.pick(results, ["Song"], ["A"], 200)
+        self.assertEqual((best["duration"], tier), (201, "exact"))
+        self.assertIsNone(lyrics.pick(results, ["Other"], ["A"], 200))
+
+
+class SpotifyAndYoutubeTests(unittest.TestCase):
+    def test_youtube_fields_drop_the_repeated_artist(self):
+        self.assertEqual(download.youtube_track_fields({"title": "Band - Song", "channel": "Band"}), ("Song", "Band"))
+
+    def test_missing_tools_are_explained(self):
+        self.assertTrue(deps.friendly("Postprocessing: ffprobe and ffmpeg not found").startswith("ffmpeg is missing"))
+        self.assertEqual(deps.friendly("HTTP Error 403"), "HTTP Error 403")
