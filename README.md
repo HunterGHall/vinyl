@@ -14,7 +14,7 @@ Your own songs on Windows, with Daily Mixes, new music from similar artists, and
 
 
 [![Build](https://github.com/HunterGHall/vinyl/actions/workflows/release.yml/badge.svg)](https://github.com/HunterGHall/vinyl/actions/workflows/release.yml)
-[![Rust](https://img.shields.io/badge/rust-2024_edition-orange?logo=rust)](Cargo.toml)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](requirements.txt)
 [![WebView2](https://img.shields.io/badge/WebView2-0078D7?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc+PHBhdGggZmlsbD0nd2hpdGUnIGQ9J00zIDNoOC41djguNUgzek0xMi41IDNIMjF2OC41aC04LjV6TTMgMTIuNWg4LjVWMjFIM3pNMTIuNSAxMi41SDIxVjIxaC04LjV6Jy8+PC9zdmc+)](https://developer.microsoft.com/microsoft-edge/webview2/)
 
 </div>
@@ -65,18 +65,22 @@ Download **`vinyl-setup.exe`** from the [latest release](https://github.com/Hunt
 - The record is rendered as live ASCII and spins while music plays, on a platter tinted from the cover, next to big synced lyrics.
 
 **Keeping it running**
-- Settings shows whether yt-dlp and ffmpeg are installed and can install them, and can reset your recommendations or delete your data.
+- Add Music offers to install yt-dlp and ffmpeg when they are missing, and Settings can find duplicates, reset your recommendations or delete your data.
 
 Shortcuts: `Space` play/pause, `Ctrl+←/→` previous/next, `←/→` seek 5 s, `L` like, `S` shuffle, `/` search, `Esc` closes Now Playing.
 
 ## Running from source
 
-You need [Rust](https://rustup.rs), plus `yt-dlp` and `ffmpeg` on your PATH (or install them from Vinyl's Settings).
+You need Python 3.10 or newer, plus `yt-dlp` and `ffmpeg` on your PATH (or install them from Vinyl's Add Music page).
 
 ```powershell
-cargo run --release           # desktop window
-cargo run --release -- --web  # just serve http://127.0.0.1:8735 (VINYL_PORT changes the port)
+python -m pip install -r requirements.txt
+python -m vinyl           # desktop window
+python -m vinyl --web     # just serve http://127.0.0.1:8735 (VINYL_PORT changes the port)
+python -m unittest        # tests
 ```
+
+`.\installer\build.ps1` builds `dist\vinyl-setup.exe` (needs Inno Setup 6).
 
 Where your data goes: if the current folder already has `library\` or `data\`, Vinyl uses it, otherwise `%LOCALAPPDATA%\Vinyl`. Set `MUSIC_HOME` to pick a folder.
 

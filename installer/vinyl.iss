@@ -44,12 +44,12 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Name: "tools"; Description: "Install yt-dlp and ffmpeg (needed to add music) with winget"; GroupDescription: "Adding music:"; Check: HasWinget
 
 [Files]
-Source: "..\target\release\vinyl.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\vinyl\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "vinyl.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-; AppUserModelID must match APP_ID in src/main.rs: it is what lets Windows group the running window
+; AppUserModelID must match APP_ID in vinyl/system/desktop.py: it is what lets Windows group the running window
 ; under the pinned taskbar icon instead of showing a second one.
 Name: "{autoprograms}\Vinyl"; Filename: "{app}\vinyl.exe"; IconFilename: "{app}\vinyl.ico"; AppUserModelID: "HunterGHall.Vinyl"
 Name: "{autodesktop}\Vinyl"; Filename: "{app}\vinyl.exe"; IconFilename: "{app}\vinyl.ico"; AppUserModelID: "HunterGHall.Vinyl"; Tasks: desktopicon

@@ -3,7 +3,7 @@ name: Release
 # Pushing a tag like v0.0.2 (or creating a release with a new tag on GitHub) builds the Windows
 # installer and attaches vinyl-setup.exe to that release, which is what installed copies of
 # Vinyl look for when they check for updates. The version is taken from the tag (v0.0.2 -> 0.0.2),
-# so there is nothing to bump in Cargo.toml first.
+# so there is nothing to bump in the code first.
 on:
   push:
     tags: ['v*']
@@ -32,13 +32,22 @@ jobs:
         run: |
           $version = $env:TAG.TrimStart('v')
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Tag $env:TAG is not a version like v1.2.3" }
-          # Only this build's copy of Cargo.toml changes; the repository is left as it is.
-          (Get-Content Cargo.toml -Raw) -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$version`"" | Set-Content Cargo.toml -NoNewline
+          # Only this build's copy of the version changes; the repository is left as it is.
+          (Get-Content vinyl\__init__.py -Raw) -replace '(?m)^VERSION\s*=\s*"[^"]+"', "VERSION = `"$version`"" | Set-Content vinyl\__init__.py -NoNewline
           "Building Vinyl $version"
-          Select-String -Path Cargo.toml -Pattern '^version' | Select-Object -First 1
+          Select-String -Path vinyl\__init__.py -Pattern '^VERSION' | Select-Object -First 1
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: pip
+      - name: Install dependencies and run the tests
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'pip install failed' }
+          python -m unittest
+          if ($LASTEXITCODE -ne 0) { throw 'tests failed' }
 
       - name: Install Inno Setup
         shell: pwsh
