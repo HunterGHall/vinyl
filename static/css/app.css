@@ -126,6 +126,9 @@ h1.big{font:700 clamp(32px,5cqw,44px)/1.08 var(--display);letter-spacing:-.025em
 .hero h1.big{font-size:clamp(30px,5.4cqw,52px)}
 .hero .meta{color:var(--dim);margin-top:8px;font-size:14px}
 .hero .meta b{color:var(--text);font-weight:500}
+.hero-desc{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-line;overflow-wrap:anywhere;max-width:640px;margin-top:10px;padding:0;text-align:left;color:var(--dim);font-size:14px;line-height:1.5;cursor:pointer}
+.hero-desc:hover{color:var(--text)}
+.modal textarea.field{display:block;width:100%;resize:vertical;min-height:96px;line-height:1.5}
 .actions{display:flex;align-items:center;gap:12px;padding:4px 0 16px;flex-wrap:wrap}
 .ghost-btn{color:var(--dim);display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:var(--surface)}
 .ghost-btn:hover{color:var(--text);background:var(--raise)}

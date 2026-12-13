@@ -125,7 +125,7 @@ async function loadAll() {
   lsSet('vinyl.data', d); // the next start paints from this while the server is still answering
 }
 /* What you can see on screen: if this hasn't changed since the cached copy, there is nothing to redraw. */
-const dataSig = d => JSON.stringify([d.tracks.map(t => [t.id, t.title, t.artist, t.album, t.cover]), d.likes.map(l => l.id), d.playlists.map(p => [p.id, p.name, p.track_ids, p.cover, p.pinned])]);
+const dataSig = d => JSON.stringify([d.tracks.map(t => [t.id, t.title, t.artist, t.album, t.cover]), d.likes.map(l => l.id), d.playlists.map(p => [p.id, p.name, p.track_ids, p.cover, p.pinned, p.description])]);
 
 /* pinned playlists come first (each group keeps its own order) */
 const pinSort = list => [...list.filter(p => p.pinned), ...list.filter(p => !p.pinned)];
@@ -821,8 +821,8 @@ async function addPv(t) {
   if (real) { toast(`Added ${t.title}`); renderRoute(true); }
 }
 
-function heroHTML({ kind, title, art, meta, round }) {
-  return `<div class="hero">${art.replace('class="art ', `class="art ${round ? 'round ' : ''}`)}<div><div class="kind">${esc(kind)}</div><h1 class="big">${esc(title)}</h1><div class="meta">${meta}</div></div></div>`;
+function heroHTML({ kind, title, art, meta, round, note = '' }) {
+  return `<div class="hero">${art.replace('class="art ', `class="art ${round ? 'round ' : ''}`)}<div><div class="kind">${esc(kind)}</div><h1 class="big">${esc(title)}</h1>${note}<div class="meta">${meta}</div></div></div>`;
 }
 function actionsHTML(playKey, { menu = '' } = {}) {
   const more = ['album', 'mix', 'artist', 'liked'].includes(playKey.split(':')[0])
@@ -1118,7 +1118,7 @@ function renderPlaylist(id) {
   const by = plSortOf(id), custom = by === 'custom';
   const chips = ids.length > 1 ? `<div class="pl-sorts">${Object.entries({ custom: 'Custom order', added: 'Recently added', title: 'Title', artist: 'Artist', plays: 'Most played' }).map(([k, v]) => `<button class="chip ${by === k ? 'on' : ''}" data-act="pl-sort" data-pid="${esc(id)}" data-sort="${k}">${v}</button>`).join('')}${custom ? '' : '<span class="note">Switch to Custom order to drag songs around.</span>'}<input class="pl-find" type="search" placeholder="Find in playlist" aria-label="Find in playlist" autocomplete="off"></div>` : '';
   const created = pl.created ? ` · Created ${new Date(pl.created * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}` : '';
-  $('#view').innerHTML = `${heroHTML({ kind: 'Playlist', title: pl.name, art: cover, meta: `<b>${plural(ids.length, 'song')}</b>${ids.length ? ` · ${fmtLong(totalDur(ids))}` : ''}${created}` })}
+  $('#view').innerHTML = `${heroHTML({ kind: 'Playlist', title: pl.name, art: cover, note: pl.description ? `<button class="hero-desc" type="button" data-act="pl-describe" data-id="${esc(id)}" title="Edit description">${esc(pl.description)}</button>` : '', meta: `<b>${plural(ids.length, 'song')}</b>${ids.length ? ` · ${fmtLong(totalDur(ids))}` : ''}${created}` })}
     ${ids.length ? actionsHTML('playlist:' + id, { menu }) + chips + trackRows(ids, custom ? { removeFrom: id, sort: 'playlist:' + id } : { removeFrom: id }) : `<div class="actions">${menu}</div><div class="empty"><b>This playlist is empty</b>Add songs from any song's ••• menu, or pick from the recommendations below.</div>`}`;
   tint(ids);
 }
@@ -1914,17 +1914,20 @@ function playlistMenu(pid, x, y) {
     ...(pl.cover ? [{ label: 'Adjust cover…', icon: ICON.image, run: () => adjustPlaylistCover(pid) }] : []),
     ...(pl.cover ? [{ label: 'Remove cover', icon: ICON.trash, run: () => removePlaylistCover(pid) }] : []),
     { label: 'Rename', icon: ICON.edit, run: () => renamePlaylist(pid) },
+    { label: pl.description ? 'Edit description' : 'Add description', icon: ICON.list, run: () => describePlaylist(pid) },
     { label: 'Delete playlist', icon: ICON.trash, danger: true, run: () => deletePlaylist(pid) },
   ]);
 }
 
-function modal({ title, text = '', input = null, ok = 'OK', cancel = 'Cancel', danger = false }) {
+function modal({ title, text = '', input = null, multiline = false, maxlength = 120, ok = 'OK', cancel = 'Cancel', danger = false }) {
   return new Promise(res => {
     const w = $('#modal');
-    w.innerHTML = `<form class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}${input !== null ? `<input class="field" name="v" value="${esc(input)}" maxlength="120" autocomplete="off" aria-label="${esc(title)}">` : ''}<div class="btns"><button type="button" class="chip" data-x="cancel">${esc(cancel)}</button><button class="pill-btn ${danger ? 'danger' : ''}">${esc(ok)}</button></div></form>`;
+    w.innerHTML = `<form class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}${input === null ? '' : multiline ? `<textarea class="field" name="v" rows="4" maxlength="${maxlength}" aria-label="${esc(title)}">${esc(input)}</textarea>` : `<input class="field" name="v" value="${esc(input)}" maxlength="${maxlength}" autocomplete="off" aria-label="${esc(title)}">`}<div class="btns"><button type="button" class="chip" data-x="cancel">${esc(cancel)}</button><button class="pill-btn ${danger ? 'danger' : ''}">${esc(ok)}</button></div></form>`;
     w.hidden = false;
-    const f = $('form', w), inp = $('input', w);
+    const f = $('form', w), inp = $('input,textarea', w);
     (inp || $('.pill-btn', w)).focus(); inp?.select();
+    // Enter saves a multi-line box too; Shift+Enter starts a new line
+    if (multiline && inp) inp.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); f.requestSubmit(); } };
     const done = v => { w.hidden = true; w.innerHTML = ''; modal.close = null; res(v); };
     modal.close = () => done(null);
     f.onsubmit = e => { e.preventDefault(); done(inp ? inp.value.trim() : true); };
@@ -2010,6 +2013,14 @@ async function renamePlaylist(pid) {
   const name = await modal({ title: 'Rename playlist', input: pl.name, ok: 'Save' });
   if (!name) return;
   await api(`/api/playlists/${pid}`, { method: 'PATCH', body: { name } });
+  await refreshPlaylists(); renderRoute(true);
+}
+async function describePlaylist(pid) {
+  const pl = S.playlists.find(p => p.id === pid); if (!pl) return;
+  const text = await modal({ title: pl.description ? 'Edit description' : 'Add a description', input: pl.description || '', multiline: true, maxlength: 500, ok: 'Save' });
+  if (text === null || text === (pl.description || '')) return; // cancelled, or nothing changed (emptying it is a change)
+  try { await api(`/api/playlists/${pid}`, { method: 'PATCH', body: { description: text } }); }
+  catch (e) { toast(e.message); return; }
   await refreshPlaylists(); renderRoute(true);
 }
 async function deletePlaylist(pid) {
@@ -2248,6 +2259,7 @@ document.addEventListener('click', async e => {
       case 'pl-cover': pickPlaylistCover(d.id); return;
       case 'source-menu': sourceMenu(d.play, r.left, r.bottom + 4); return;
       case 'playlist-menu': playlistMenu(d.id, r.left, r.bottom + 4); return;
+      case 'pl-describe': describePlaylist(d.id); return;
       case 'goto-add': go('#/add'); return;
       case 'sort': setSort(d.sort); return;
       case 'pl-sort': { const all = lsGet('vinyl.plSort', {}); if (d.sort === 'custom') delete all[d.pid]; else all[d.pid] = d.sort; lsSet('vinyl.plSort', all); renderRoute(true); return; }
