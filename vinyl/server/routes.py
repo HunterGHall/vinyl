@@ -1,0 +1,794 @@
+"""Every route the page uses, and the server that runs them."""
+
+import gzip
+import hashlib
+import json
+import math
+import os
+import shutil
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .. import library
+from ..base import store, util
+from ..base.store import lock, paths
+from ..library import importer, tools
+from ..music import discover, download, lyrics
+from ..system import deps, mediakeys, opener, update
+
+MAX_BODY = 10_000_000
+
+CACHE_FOREVER = "public, max-age=31536000, immutable"  # cover URLs carry ?v=<modified time>
+CACHE_REVALIDATE = "no-cache"
+CACHE_NEVER = "no-store, must-revalidate"
+
+MIME = {
+    ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+    ".json": "application/json", ".map": "application/json", ".svg": "image/svg+xml",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+    ".webp": "image/webp", ".ico": "image/x-icon", ".woff2": "font/woff2", ".woff": "font/woff",
+    ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".flac": "audio/flac",
+    ".ogg": "audio/ogg", ".opus": "audio/ogg", ".aac": "audio/aac",
+}
+
+
+def mime_for(path) -> str:
+    return MIME.get(Path(path).suffix.lower(), "application/octet-stream")
+
+
+# ---------------- responses ----------------
+
+
+class Response:
+    def __init__(self, status=200, body=b"", headers=None, file=None, start=0, length=None):
+        self.status = status
+        self.body = body
+        self.headers = headers or {}
+        self.file, self.start = file, start  # a file to stream instead of `body`
+        self.length = len(body) if length is None else length
+
+
+def json_response(status: int, value) -> Response:
+    return Response(status, store.dumps(value, pretty=False).encode("utf-8"), {"Content-Type": "application/json"})
+
+
+def ok(value) -> Response:
+    return json_response(200, value)
+
+
+def empty(status: int = 204) -> Response:
+    return Response(status, b"", {"Content-Type": "text/plain"})
+
+
+def err(status: int, message: str) -> Response:
+    return json_response(status, {"error": message})
+
+
+def not_found() -> Response:
+    return err(404, "Not found")
+
+
+def parse_range(header: str, length: int):
+    """`bytes=START-END` / `bytes=START-` / `bytes=-N` against a file length, or None."""
+    if not header.strip().startswith("bytes="):
+        return None
+    a, sep, b = header.strip()[6:].split(",")[0].strip().partition("-")
+    if not sep:
+        return None
+    try:
+        if not a:
+            start, end = max(length - int(b), 0), length - 1
+        else:
+            start, end = int(a), (min(int(b), length - 1) if b else length - 1)
+    except ValueError:
+        return None
+    return (start, end) if 0 <= start <= end and start < length else None
+
+
+def serve_file(path: Path, range_header, cache: str) -> Response:
+    """Serves a file, honouring Range requests (needed for seeking in audio)."""
+    try:
+        if not path.is_file():
+            return not_found()
+        length = path.stat().st_size
+    except OSError:
+        return not_found()
+    headers = {"Content-Type": mime_for(path), "Accept-Ranges": "bytes", "Cache-Control": cache}
+    status, start, count = 200, 0, length
+    if range_header:
+        found = parse_range(range_header, length)
+        if not found:
+            return Response(416, headers={"Content-Range": f"bytes */{length}"})
+        start, end = found
+        headers["Content-Range"] = f"bytes {start}-{end}/{length}"
+        status, count = 206, end - start + 1
+    return Response(status, headers=headers, file=path, start=start, length=count)
+
+
+def under(root: Path, segments: list):
+    """A file under `root` named by URL path segments; None if it would escape `root`."""
+    path = root
+    for s in segments:
+        if not s or s in (".", "..") or any(c in s for c in "\\:\0"):
+            return None
+        path = path / s
+    return path
+
+
+# ---------------- the frontend ----------------
+
+# The desktop window: the page draws its own title bar when `window.ipc` exists, and posts
+# messages through it. pywebview offers `pywebview.api` instead, a little later, so this stands in.
+SHELL_SHIM = """<script>
+if (!window.ipc) {
+  const queue = [];
+  const send = m => window.pywebview && window.pywebview.api ? window.pywebview.api.post(m) : queue.push(m);
+  window.ipc = { postMessage: send };
+  addEventListener('pywebviewready', () => queue.splice(0).forEach(send));
+}
+</script>
+"""
+
+desktop_mode = False  # set by the desktop window
+
+
+def bundled_static() -> Path:
+    """static/ inside the packaged app, or in the checkout."""
+    root = getattr(sys, "_MEIPASS", None)
+    return Path(root) / "static" if root else Path(__file__).resolve().parents[2] / "static"
+
+
+def static_response(rel: str, if_none_match) -> Response:
+    """A frontend file: the copy shipped with the app, or (when MUSIC_DEV_STATIC is set)
+    straight from static/ in MUSIC_HOME so edits show on reload."""
+    dev = os.environ.get("MUSIC_DEV_STATIC") is not None
+    path = under(paths().static_dir if dev else bundled_static(), rel.split("/"))
+    if path is None or not path.is_file():
+        return not_found()
+    data = path.read_bytes()
+    if desktop_mode and rel == "index.html":
+        data = data.replace(b"<script", SHELL_SHIM.encode() + b"<script", 1)
+    if dev:
+        return Response(200, data, {"Content-Type": mime_for(path), "Cache-Control": CACHE_NEVER})
+    etag = f'"{hashlib.sha1(data).hexdigest()[:20]}"'
+    if if_none_match == etag:
+        return Response(304, headers={"ETag": etag})
+    return Response(200, gzip.compress(data, 6), {
+        "Content-Type": mime_for(path), "Content-Encoding": "gzip", "ETag": etag, "Cache-Control": "no-cache",
+    })
+
+
+# ---------------- request helpers ----------------
+
+
+class Request:
+    def __init__(self, method, path, query, headers, body):
+        self.method, self.path, self.query, self.headers, self.body = method, path, query, headers, body
+
+    def param(self, key: str):
+        """The raw (still encoded) value of a query parameter, or None."""
+        for pair in self.query.split("&"):
+            name, sep, value = pair.partition("=")
+            if sep and name == key:
+                return value
+        return None
+
+    def text_param(self, key: str) -> str:
+        return util.unquote((self.param(key) or "").replace("+", " "))
+
+    def obj(self) -> dict:
+        try:
+            value = json.loads(self.body)
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+
+def str_list(value):
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else None
+
+
+def _str(value) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _int(value: str, default: int) -> int:
+    return int(value) if value.isdigit() else default
+
+
+def _number(value):
+    """A finite number from a JSON number or a numeric string, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        n = float(value)
+    except ValueError:
+        return None
+    return n if math.isfinite(n) else None
+
+
+# ---------------- handlers ----------------
+
+
+def edit_track_meta(track_id: str, body: dict) -> Response:
+    path = library.safe_track_path(track_id)
+    if path is None or not path.is_file():
+        return not_found()
+    with lock():
+        meta = library.load_meta()
+        if body.get("reset") is True or (isinstance(body.get("reset"), int) and body["reset"] != 0):
+            meta.pop(track_id, None)
+        else:
+            title, artist, album = (_str(body.get(k)).strip()[:200] for k in ("title", "artist", "album"))
+            if not title:
+                return err(400, "Title required")
+            meta[track_id] = {"title": title, "artist": artist, "album": album, "album_checked": True}
+        library.save_meta(meta)
+    library.invalidate_library_cache()
+    return ok(library.track_to_dict(path, library.load_stats(), library.load_loudness(), meta))
+
+
+def batch_meta(body: dict) -> Response:
+    items = body.get("items")
+    if not isinstance(items, list) or not items:
+        return err(400, "items required")
+    updated = []
+    with lock():
+        meta = library.load_meta()
+        for item in (i for i in items if isinstance(i, dict)):
+            path = library.safe_track_path(_str(item.get("id")))
+            title = _str(item.get("title")).strip()[:200]
+            if path is None or not path.is_file() or not title:
+                continue
+            meta[path.name] = {"title": title, "artist": _str(item.get("artist")).strip()[:200]}
+            updated.append(path)
+        library.save_meta(meta)
+    library.invalidate_library_cache()
+    stats, loudness = library.load_stats(), library.load_loudness()
+    return ok({"tracks": [library.track_to_dict(t, stats, loudness, meta) for t in updated]})
+
+
+def delete_all_tracks() -> Response:
+    """Deletes every song file (and cover) and everything that referred to them. Playlists are
+    kept, empty."""
+    deleted = 0
+    for path in library.find_track_paths():
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        deleted += 1
+        library.cover_path_for(path).unlink(missing_ok=True)
+    with lock():
+        playlists = library.load_playlists()
+        for playlist in playlists:
+            playlist["track_ids"] = []
+        library.save_playlists(playlists)
+        library.save_stats({})
+        library.save(paths().likes, [])
+        library.clear_history()
+        library.save(paths().sources, {})
+        library.save(paths().loudness, {})
+        library.save_meta({})
+    shutil.rmtree(paths().lyrics, ignore_errors=True)
+    library.invalidate_library_cache()
+    return ok({"deleted": deleted})
+
+
+def track_lyrics(track_id: str, refresh: bool) -> Response:
+    path = library.safe_track_path(track_id)
+    if path is None or not path.is_file():
+        return not_found()
+    if not library.lyrics_enabled():
+        return ok({"status": "disabled"})
+    try:
+        return ok(lyrics.lyrics_for(path, refresh))
+    except Exception as e:  # offline or the service is down: report it, don't cache the failure
+        store.info(f"Lyrics lookup failed for {track_id}: {e}")
+        return ok({"status": "error", "message": "Couldn't reach the lyrics service."})
+
+
+def lyrics_offset(track_id: str, body: dict) -> Response:
+    path = library.safe_track_path(track_id)
+    if path is None or not path.is_file():
+        return not_found()
+    offset = _number(body.get("offset"))
+    if offset is None:
+        return err(400, "offset required")
+    offset = round(max(-30.0, min(offset, 30.0)), 2)
+    try:
+        lyrics.save_offset(track_id, offset)
+    except (LookupError, OSError) as e:
+        return err(404, str(e))
+    return ok({"offset": offset})
+
+
+def update_settings(body: dict) -> Response:
+    with lock():
+        s = library.load_settings()
+        for key in ("normalize_volume", "lyrics_enabled"):
+            if isinstance(body.get(key), bool):
+                s[key] = body[key]
+        if body.get("transition_mode") in library.TRANSITION_MODES:
+            s["transition_mode"] = body["transition_mode"]
+        seconds = _number(body.get("crossfade_seconds"))
+        if seconds is not None and 1 <= seconds <= 12:
+            s["crossfade_seconds"] = seconds
+        library.save_settings(s)
+    return ok(s)
+
+
+# ---- playlists ----
+
+
+def playlist_cover_path(pid: str) -> Path:
+    return paths().playlist_covers / f"{pid}.jpg"
+
+
+def playlist_original_path(pid: str) -> Path:
+    return paths().playlist_covers / f"{pid}.orig.jpg"
+
+
+def remove_playlist_pictures(pid: str) -> None:
+    for path in (playlist_cover_path(pid), playlist_original_path(pid)):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def playlist_public(playlist: dict) -> dict:
+    """A playlist as the client sees it, with the URLs of its custom cover when it has one."""
+    out = dict(playlist)
+    out["description"] = _str(playlist.get("description"))
+    out["pinned"] = playlist.get("pinned") is True
+    pid = _str(playlist.get("id"))
+
+    def url(file: Path):
+        if not file.is_file():
+            return None
+        return f"/playlist-covers/{file.name}?v={int((library.mtime(file) or 0) * 1000)}"
+
+    out["cover"] = url(playlist_cover_path(pid))
+    out["cover_original"] = url(playlist_original_path(pid)) if out["cover"] else None
+    return out
+
+
+def reorder_playlists(body: dict) -> Response:
+    with lock():
+        playlists = library.load_playlists()
+        by_id = {p.get("id"): p for p in playlists}
+        ids = str_list(body.get("ids")) or []
+        if not isinstance(body.get("ids"), list) or len(body["ids"]) != len(ids) or sorted(ids) != sorted(str(i) for i in by_id):
+            return err(400, "ids must list every playlist exactly once")
+        library.save_playlists([by_id[i] for i in ids])
+    return empty()
+
+
+def update_playlist(pid: str, body: dict) -> Response:
+    if not any(k in body for k in ("name", "description", "pinned")):
+        return err(400, "Name required")
+    name = None
+    if "name" in body:
+        name = (body["name"] if isinstance(body["name"], str) else json.dumps(body["name"])).strip()[:120]
+        if not name:
+            return err(400, "Name required")
+    with lock():
+        playlists = library.load_playlists()
+        playlist = library.find_playlist(playlists, pid)
+        if playlist is None:
+            return not_found()
+        if name is not None:
+            playlist["name"] = name
+        if "description" in body:
+            d = body["description"]
+            playlist["description"] = (d if isinstance(d, str) else json.dumps(d)).strip()[:500]
+        if isinstance(body.get("pinned"), bool):
+            playlist["pinned"] = body["pinned"]
+        out = playlist_public(playlist)
+        library.save_playlists(playlists)
+    return ok(out)
+
+
+def set_playlist_picture(pid: str, data: bytes, file: Path) -> Response:
+    """Sets a custom cover from the request body (a JPEG the client has already shrunk)."""
+    if not data.startswith(b"\xff\xd8\xff"):
+        return err(400, "A JPEG image is required")
+    if len(data) > 3_000_000:
+        return err(413, "Image too large")
+    with lock():
+        playlist = library.find_playlist(library.load_playlists(), pid)
+        if playlist is None:
+            return not_found()
+        paths().playlist_covers.mkdir(parents=True, exist_ok=True)
+        try:
+            file.write_bytes(data)
+        except OSError as e:
+            return err(500, str(e))
+        return ok(playlist_public(playlist))
+
+
+class Refused(Exception):
+    pass
+
+
+def edit_playlist(pid: str, change) -> Response:
+    """Applies `change` to one playlist under the lock, saves it, and returns it."""
+    with lock():
+        playlists = library.load_playlists()
+        playlist = library.find_playlist(playlists, pid)
+        if playlist is None:
+            return not_found()
+        try:
+            change(playlist)
+        except Refused as e:
+            return err(400, str(e))
+        out = dict(playlist)
+        library.save_playlists(playlists)
+    return ok(out)
+
+
+def add_to_playlist(pid: str, body: dict) -> Response:
+    def change(playlist):
+        if "track_ids" in body:
+            ids = str_list(body["track_ids"])
+        else:
+            ids = [body["track_id"]] if _str(body.get("track_id")) else None
+        if not ids:
+            raise Refused("track_id required")
+        playlist["track_ids"] = list(dict.fromkeys(library.track_ids_of(playlist) + ids))
+
+    return edit_playlist(pid, change)
+
+
+def reorder_tracks(pid: str, body: dict) -> Response:
+    def change(playlist):
+        ids = str_list(body.get("track_ids"))
+        if ids is None:
+            raise Refused("track_ids required")
+        # must be a pure reordering - never add or drop tracks
+        if sorted(ids) != sorted(library.track_ids_of(playlist)):
+            raise Refused("track_ids must match the playlist's tracks")
+        playlist["track_ids"] = ids
+
+    return edit_playlist(pid, change)
+
+
+def remove_tracks(pid: str, drop) -> Response:
+    def change(playlist):
+        if not drop:
+            raise Refused("track_ids required")
+        gone = set(drop)
+        playlist["track_ids"] = [t for t in library.track_ids_of(playlist) if t not in gone]
+
+    return edit_playlist(pid, change)
+
+
+def start_download(body: dict) -> Response:
+    mode = _str(body.get("mode")) or "track"
+    if mode == "catalog":
+        item = body.get("catalog")
+        if not isinstance(item, dict):
+            return err(400, "catalog song required")
+        return json_response(202, {"job_id": download.start_catalog(item)})
+    url = _str(body.get("url")).strip()
+    if not url:
+        return err(400, "URL required")
+    return json_response(202, {"job_id": download.start(url, mode, body.get("as_playlist") is not False)})
+
+
+def search(req: Request) -> Response:
+    q = req.text_param("q").strip()[:120]
+    if not q:
+        return err(400, "Enter a song or artist to search for")
+    find = download.search_youtube if req.param("source") == "youtube" else download.search_catalog
+    try:
+        return ok({"results": find(q)})
+    except download.DownloadFailed as e:
+        return err(502, str(e))
+
+
+def discovery(what: str, req: Request) -> Response:
+    number = req.text_param
+    try:
+        if what == "similar":
+            return ok(discover.similar(req.text_param("artist").strip()[:80], _int(number("n"), 6), _int(number("per"), 2)))
+        if what == "artist":
+            return ok(discover.artist(_int(number("id"), 0)))
+        if what == "genres":
+            return ok(discover.genres())
+        if what == "genre":
+            return ok(discover.genre(_int(number("id"), 0)))
+    except discover.CatalogError as e:
+        return err(502, str(e))
+    return not_found()
+
+
+def attempt(status: int, action, *args) -> Response:
+    try:
+        return ok(action(*args))
+    except update.UpdateError as e:
+        return err(status, str(e))
+
+
+def open_request(action, value: str) -> Response:
+    try:
+        action(value)
+    except ValueError as e:
+        return err(400, str(e))
+    return empty()
+
+
+# ---------------- the router ----------------
+
+
+def route(req: Request) -> Response:
+    p = paths()
+    segments = req.path.lstrip("/").split("/")
+    match (req.method, segments):
+        # ---- static + media ----
+        case ("GET", [""]):
+            return static_response("index.html", req.headers.get("If-None-Match"))
+        case ("GET", ["covers" | "playlist-covers" as kind, *rest]):
+            file = under(p.covers if kind == "covers" else p.playlist_covers, rest)
+            return serve_file(file, None, CACHE_FOREVER) if file else not_found()
+        case ("GET", ["audio", name]):
+            file = library.safe_track_path(name)
+            return serve_file(file, req.headers.get("Range"), CACHE_REVALIDATE) if file else not_found()
+
+        # ---- library ----
+        case ("GET", ["api", "library", "sig"]):
+            return ok({"sig": library.library_sig()})
+        case ("GET", ["api", "library"]):
+            return Response(200, library.library_json(), {"Content-Type": "application/json"})
+        case ("PATCH", ["api", "tracks", track_id, "meta"]):
+            return edit_track_meta(track_id, req.obj())
+        case ("GET", ["api", "tracks", track_id, "loudness"]):
+            file = library.safe_track_path(track_id)
+            return ok({"gain_db": library.ensure_loudness(file)}) if file and file.is_file() else not_found()
+        case ("POST", ["api", "tracks", track_id, "play"]):
+            return ok({"plays": library.record_play(track_id)})
+        case ("DELETE", ["api", "tracks"]):
+            return delete_all_tracks()
+        case ("POST", ["api", "tracks", "batch-delete"]):
+            ids = str_list(req.obj().get("track_ids"))
+            return ok({"deleted": library.delete_tracks(ids)}) if ids else err(400, "track_ids required")
+        case ("POST", ["api", "tracks", "batch-meta"]):
+            return batch_meta(req.obj())
+        case ("DELETE", ["api", "tracks", *rest]):
+            library.delete_tracks(["/".join(rest)])
+            return empty()
+        case ("POST", ["api", "data", "refresh"]):
+            with lock():
+                return ok({"files": store.reformat_json_dir(p.data)})
+
+        # ---- likes + history ----
+        case ("GET", ["api", "likes"]):
+            return ok(library.load_likes())
+        case ("PUT", ["api", "likes", track_id]):
+            file = library.safe_track_path(track_id)
+            return ok({"liked": library.set_liked(track_id, True)}) if file and file.is_file() else not_found()
+        case ("DELETE", ["api", "likes", track_id]):
+            return ok({"liked": library.set_liked(track_id, False)})
+        case ("GET", ["api", "history"]):
+            return ok(library.load_history())
+        case ("DELETE", ["api", "history"]):  # reset what the recommendations learn from
+            with lock():
+                library.save(p.likes, [])
+                library.clear_history()
+                library.save_stats({})
+            return empty()
+
+        # ---- lyrics ----
+        case ("POST", ["api", "tracks", track_id, "lyrics", "offset"]):
+            return lyrics_offset(track_id, req.obj())
+        case ("GET", ["api", "tracks", track_id, "lyrics"]):
+            return track_lyrics(track_id, req.param("refresh") == "1")
+
+        # ---- duplicates / names ----
+        case ("GET", ["api", "duplicates"]):
+            groups = tools.find_duplicate_groups()
+            return ok({"groups": groups, "extra_files": sum(len(g["files"]) - 1 for g in groups)})
+        case ("POST", ["api", "duplicates", "merge"]):
+            groups = req.obj().get("groups")
+            if not isinstance(groups, list) or not groups:
+                return err(400, "groups required")
+            removed, deleted = tools.merge_duplicates(groups)
+            return ok({"removed": removed, "deleted": deleted})
+        case ("POST", ["api", "fix-names", "scan"]):
+            return json_response(202, {"job_id": tools.start_name_scan()})
+        case ("GET", ["api", "fix-names" | "download", job_id]):
+            job = download.lookup(job_id)
+            return ok(job.snapshot()) if job else not_found()
+
+        # ---- player state + settings ----
+        case ("GET", ["api", "state"]):
+            return ok(store.read_obj(p.player_state))
+        case ("POST", ["api", "state"]):
+            if len(req.body) > 2_000_000:
+                return err(413, "Too large")
+            try:
+                value = json.loads(req.body)
+            except ValueError:
+                value = None
+            if not isinstance(value, dict):
+                return err(400, "Object required")
+            store.write_json(p.player_state, value, pretty=True, backup=False)
+            return empty()
+        case ("GET", ["api", "settings"]):
+            return ok(library.load_settings())
+        case ("POST", ["api", "settings"]):
+            return update_settings(req.obj())
+
+        # ---- playlists ----
+        case ("GET", ["api", "playlists"]):
+            with lock():
+                return ok([playlist_public(pl) for pl in library.load_playlists()])
+        case ("PUT", ["api", "playlists", "order"]):
+            return reorder_playlists(req.obj())
+        case ("POST", ["api", "playlists"]):
+            name = _str(req.obj().get("name")).strip()
+            return json_response(201, library.create_playlist_record(name)) if name else err(400, "Name required")
+        case ("DELETE", ["api", "playlists"]):
+            with lock():
+                library.save_playlists([])
+            shutil.rmtree(p.playlist_covers, ignore_errors=True)
+            return empty()
+        case ("PATCH", ["api", "playlists", pid]):
+            return update_playlist(pid, req.obj())
+        case ("POST", ["api", "playlists", pid, "cover"]):
+            return set_playlist_picture(pid, req.body, playlist_cover_path(pid))
+        case ("POST", ["api", "playlists", pid, "cover", "original"]):  # the uncropped picture
+            return set_playlist_picture(pid, req.body, playlist_original_path(pid))
+        case ("DELETE", ["api", "playlists", pid, "cover"]):
+            with lock():
+                if library.find_playlist(library.load_playlists(), pid) is None:
+                    return not_found()
+                remove_playlist_pictures(pid)
+            return empty()
+        case ("DELETE", ["api", "playlists", pid]):
+            with lock():
+                playlists = library.load_playlists()
+                remaining = [pl for pl in playlists if pl.get("id") != pid]
+                if len(remaining) == len(playlists):
+                    return not_found()
+                library.save_playlists(remaining)
+                remove_playlist_pictures(pid)
+            return empty()
+        case ("PUT", ["api", "playlists", pid, "order"]):
+            return reorder_tracks(pid, req.obj())
+        case ("POST", ["api", "playlists", pid, "tracks", "batch-remove"]):
+            return remove_tracks(pid, str_list(req.obj().get("track_ids")))
+        case ("POST", ["api", "playlists", pid, "tracks"]):
+            return add_to_playlist(pid, req.obj())
+        case ("DELETE", ["api", "playlists", pid, "tracks", *rest]):
+            return remove_tracks(pid, ["/".join(rest)])
+
+        # ---- downloads + search ----
+        case ("POST", ["api", "download"]):
+            return start_download(req.obj())
+        case ("GET", ["api", "search"]):
+            return search(req)
+
+        # ---- this computer ----
+        case ("GET", ["api", "media", "poll"]):  # long-poll for media key presses
+            if not mediakeys.enabled():
+                return ok({"enabled": False, "keys": []})
+            return ok({"enabled": True, "keys": mediakeys.wait(20)})
+        case ("GET", ["api", "deps"]):
+            return ok(deps.status())
+        case ("POST", ["api", "deps", "install"]):
+            return json_response(202, {"started": deps.install()})
+        case ("GET", ["api", "update"]):
+            return attempt(502, update.check)
+        case ("GET", ["api", "update", "status"]):
+            return ok(update.status())
+        case ("GET", ["api", "update", "notes"]):
+            return attempt(502, update.current_notes)
+        case ("POST", ["api", "update", "install"]):
+            return json_response(202, {"started": update.install()})
+        case ("POST", ["api", "open"]):
+            return open_request(opener.open_url, _str(req.obj().get("url")))
+        case ("POST", ["api", "open-folder"]):
+            return open_request(opener.open_folder, _str(req.obj().get("which")))
+
+        # ---- discovery (Deezer) ----
+        case ("GET", ["api", "discover", what]):
+            return discovery(what, req)
+
+        # ---- anything else: the frontend's static files ----
+        case ("GET", rest):
+            return static_response("/".join(rest), req.headers.get("If-None-Match"))
+    return not_found()
+
+
+# ---------------- server ----------------
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 120
+
+    def log_message(self, *args):  # requests are not logged
+        pass
+
+    def _body_chunks(self, remaining: list):
+        while remaining[0] > 0:
+            chunk = self.rfile.read(min(remaining[0], 1 << 20))
+            if not chunk:
+                raise OSError("Upload failed: the connection closed early")
+            remaining[0] -= len(chunk)
+            yield chunk
+
+    def _handle(self):
+        raw_path, _, query = self.path.partition("?")
+        path = util.unquote(raw_path)
+        try:
+            length = max(int(self.headers.get("Content-Length") or 0), 0)
+        except ValueError:
+            length = 0
+        try:
+            if self.command == "POST" and path == "/api/upload":
+                # a song from the user's computer can be large: stream it to disk
+                remaining = [length]
+                name = util.unquote(Request("POST", path, query, self.headers, b"").param("name") or "")
+                try:
+                    response = ok(importer.receive(name, self._body_chunks(remaining)))
+                except importer.ImportFailed as e:
+                    response = err(400, str(e))
+                if remaining[0]:
+                    self.close_connection = True  # the rest of the body was never read
+            else:
+                body = self.rfile.read(min(length, MAX_BODY)) if length else b""
+                if length > MAX_BODY:
+                    self.close_connection = True
+                response = route(Request(self.command, path, query, self.headers, body))
+        except Exception as e:  # one bad request must not take the app down
+            store.error(f"Handler failed for {path}: {type(e).__name__}: {e}")
+            self.close_connection = True
+            response = err(500, "Internal error")
+        self._send(response)
+
+    def _send(self, response: Response):
+        try:
+            self.send_response(response.status)
+            for key, value in response.headers.items():
+                self.send_header(key, value)
+            self.send_header("Content-Length", str(response.length))
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            if response.file is None:
+                self.wfile.write(response.body)
+                return
+            with open(response.file, "rb") as f:
+                f.seek(response.start)
+                left = response.length
+                while left > 0:
+                    chunk = f.read(min(left, 64 * 1024))
+                    if not chunk:
+                        self.close_connection = True
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except OSError:  # the player stops reading audio it no longer needs
+            self.close_connection = True
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _handle
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # on Windows "reuse" would let a second copy take the same port
+    allow_reuse_address = sys.platform != "win32"
+
+    def handle_error(self, request, client_address):  # dropped connections are normal
+        pass
+
+
+def make_server(port: int) -> Server:
+    return Server(("127.0.0.1", port), Handler)
