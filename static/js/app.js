@@ -929,6 +929,8 @@ function mdToHtml(src) {
 }
 /* Release notes without GitHub's "Full Changelog: <link>" footer (which is all some releases have). */
 const cleanNotes = notes => String(notes || '').split('\n').filter(l => !/^\W*full changelog/i.test(l.trim())).join('\n').trim();
+/* There is one dialog box: the ones that open by themselves wait, so they never wipe what someone is doing in it. */
+async function modalFree() { while (!$('#modal').hidden) await new Promise(r => setTimeout(r, 1000)); }
 /* A dialog with release notes as formatted text, folded with "Show more" when they are long. */
 function notesDialog({ title, sub = '', notes = '', ok = 'OK', cancel = '' }) {
   return new Promise(res => {
@@ -963,6 +965,7 @@ async function showWhatsNew() {
   if (!last || !verNewer(st.current, last)) return; // first start, or nothing new since last time
   let r; try { r = await api('/api/update/notes'); } catch { return; }
   if (!cleanNotes(r.notes)) return; // nothing worth a dialog
+  await modalFree();
   await notesDialog({ title: `What's new in Vinyl ${st.current}`, notes: r.notes, ok: 'Got it' });
 }
 const openUrl = url => api('/api/open', { method: 'POST', body: { url } }).catch(e => toast(e.message));
@@ -978,6 +981,7 @@ async function checkForUpdate_({ manual }) {
   catch (e) { if (manual) toast(e.message); return null; }
   S.update = info;
   if (!info.available) { if (manual) toast(`You're up to date (Vinyl ${info.current})`); return info; }
+  await modalFree();
   const yes = await updateDialog(info);
   if (yes) installUpdate();
   return info;
