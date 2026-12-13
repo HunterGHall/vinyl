@@ -284,13 +284,15 @@ fn route(method: Method, path: &str, cx: &Ctx) -> Resp {
             empty(204)
         }
         (Method::Patch, ["api", "playlists", pid]) => update_playlist(pid, &b()),
-        (Method::Post, ["api", "playlists", pid, "cover"]) => set_playlist_cover(pid, cx.body),
+        (Method::Post, ["api", "playlists", pid, "cover"]) => set_playlist_picture(pid, cx.body, &playlist_cover_path(pid)),
+        // the uncropped picture, so the cover can be repositioned later without losing anything
+        (Method::Post, ["api", "playlists", pid, "cover", "original"]) => set_playlist_picture(pid, cx.body, &playlist_original_path(pid)),
         (Method::Delete, ["api", "playlists", pid, "cover"]) => {
             let _g = lock();
             if find_playlist(&mut load_playlists(), pid).is_none() {
                 return not_found();
             }
-            let _ = fs::remove_file(playlist_cover_path(pid));
+            remove_playlist_pictures(pid);
             empty(204)
         }
         (Method::Delete, ["api", "playlists", pid]) => {
@@ -301,7 +303,7 @@ fn route(method: Method, path: &str, cx: &Ctx) -> Resp {
                 return not_found();
             }
             save_playlists(&Value::Array(remaining));
-            let _ = fs::remove_file(playlist_cover_path(pid));
+            remove_playlist_pictures(pid);
             empty(204)
         }
         (Method::Put, ["api", "playlists", pid, "order"]) => edit_playlist(pid, |pl| {
@@ -602,6 +604,15 @@ fn playlist_cover_path(pid: &str) -> PathBuf {
     paths().playlist_covers.join(format!("{pid}.jpg"))
 }
 
+fn playlist_original_path(pid: &str) -> PathBuf {
+    paths().playlist_covers.join(format!("{pid}.orig.jpg"))
+}
+
+fn remove_playlist_pictures(pid: &str) {
+    let _ = fs::remove_file(playlist_cover_path(pid));
+    let _ = fs::remove_file(playlist_original_path(pid));
+}
+
 /// A playlist as the client sees it: with its description and, when it has one,
 /// the URL of its custom cover (the version in the URL busts caches).
 fn playlist_public(pl: &Value) -> Value {
@@ -609,11 +620,15 @@ fn playlist_public(pl: &Value) -> Value {
     out["description"] = json!(pl["description"].as_str().unwrap_or(""));
     out["pinned"] = json!(pl["pinned"].as_bool().unwrap_or(false));
     let cover = playlist_cover_path(pl["id"].as_str().unwrap_or(""));
-    out["cover"] = if cover.is_file() {
-        json!(format!("/playlist-covers/{}?v={}", file_name(&cover), mtime(&cover).unwrap_or(0.0) as i64))
-    } else {
-        Value::Null
+    let url = |file: &Path| {
+        if file.is_file() {
+            json!(format!("/playlist-covers/{}?v={}", file_name(file), (mtime(file).unwrap_or(0.0) * 1000.0) as i64))
+        } else {
+            Value::Null
+        }
     };
+    out["cover"] = url(&cover);
+    out["cover_original"] = if cover.is_file() { url(&playlist_original_path(pl["id"].as_str().unwrap_or(""))) } else { Value::Null };
     out
 }
 
@@ -665,7 +680,7 @@ fn update_playlist(pid: &str, body: &Value) -> Resp {
 
 /// Sets a custom cover from the request body (a JPEG - the client crops and
 /// shrinks whatever the user picked before sending it).
-fn set_playlist_cover(pid: &str, data: &[u8]) -> Resp {
+fn set_playlist_picture(pid: &str, data: &[u8], file: &Path) -> Resp {
     if !data.starts_with(&[0xff, 0xd8, 0xff]) {
         return err(400, "A JPEG image is required");
     }
@@ -676,7 +691,7 @@ fn set_playlist_cover(pid: &str, data: &[u8]) -> Resp {
     let mut playlists = load_playlists();
     let Some(pl) = find_playlist(&mut playlists, pid) else { return not_found() };
     let _ = fs::create_dir_all(&paths().playlist_covers);
-    if let Err(e) = fs::write(playlist_cover_path(pid), data) {
+    if let Err(e) = fs::write(file, data) {
         return err(500, &e.to_string());
     }
     ok(playlist_public(pl))

@@ -1772,20 +1772,114 @@ function playlistPicker(ids, x, y) {
 function pickPlaylistCover(pid) {
   const input = document.createElement('input');
   input.type = 'file'; input.accept = 'image/*';
-  input.onchange = () => { const f = input.files?.[0]; if (f) setPlaylistCover(pid, f); };
+  input.onchange = async () => {
+    const f = input.files?.[0]; if (!f) return;
+    try { await editCover(pid, await createImageBitmap(f), { isNew: true }); }
+    catch { toast("Couldn't use that picture"); }
+  };
   input.click();
 }
-/* The picture is cropped to a square and shrunk here, then the server stores it as the playlist's cover. */
-async function setPlaylistCover(pid, file) {
+/* Reposition or resize the cover a playlist already has (from the original upload when there is one). */
+async function adjustPlaylistCover(pid) {
+  const pl = S.playlists.find(p => p.id === pid); if (!pl?.cover) return;
   try {
-    const bmp = await createImageBitmap(file), side = Math.min(bmp.width, bmp.height), out = 600;
-    const c = document.createElement('canvas'); c.width = c.height = out;
-    c.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, out, out);
-    const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.88));
-    const r = await fetch(`/api/playlists/${pid}/cover`, { method: 'POST', body: blob, headers: { 'Content-Type': 'image/jpeg' } });
+    const res = await fetch(pl.cover_original || pl.cover); if (!res.ok) throw new Error(res.statusText);
+    await editCover(pid, await createImageBitmap(await res.blob()), { isNew: !pl.cover_original, saved: pl.cover_original ? lsGet('vinyl.coverCrop', {})[pid] : null });
+  } catch { toast("Couldn't open that cover"); }
+}
+
+/* Where the picture sits in the square: z is its size relative to just filling it (1), ox/oy move its centre
+   (in square widths). The same numbers draw the on-screen preview and the saved 600 px cover. */
+function drawCover(ctx, size, img, { z, ox, oy }) {
+  const scale = size / Math.min(img.width, img.height) * z, w = img.width * scale, h = img.height * scale;
+  ctx.fillStyle = '#1b1b1e'; ctx.fillRect(0, 0, size, size);
+  if (w < size - 0.5 || h < size - 0.5) { // shrunk below the square: a soft copy of the picture fills the gaps
+    const bg = size / Math.min(img.width, img.height) * 1.2;
+    ctx.save(); ctx.filter = `blur(${Math.round(size * 0.05)}px) brightness(.6)`;
+    ctx.drawImage(img, (size - img.width * bg) / 2, (size - img.height * bg) / 2, img.width * bg, img.height * bg);
+    ctx.restore();
+  }
+  ctx.drawImage(img, (size - w) / 2 + ox * size, (size - h) / 2 + oy * size, w, h);
+}
+function editCover(pid, img, { isNew, saved = null }) {
+  return new Promise(res => {
+    const w = $('#modal');
+    const fit = Math.min(img.width, img.height) / Math.max(img.width, img.height), MIN = Math.min(fit, 0.5), MAX = 5;
+    let v = { z: 1, ox: 0, oy: 0, ...(saved || {}) };
+    w.innerHTML = `<div class="modal crop" role="dialog" aria-modal="true" aria-label="Adjust cover"><h3>Adjust cover</h3>
+      <p>Drag to move. Use the slider or the mouse wheel to resize.</p>
+      <canvas width="640" height="640" tabindex="0" aria-label="Cover preview: arrow keys move, plus and minus resize"></canvas>
+      <div class="crop-zoom"><span aria-hidden="true">−</span><input type="range" min="0" max="1000" aria-label="Size"><span aria-hidden="true">+</span></div>
+      <div class="crop-quick"><button class="chip" type="button" data-z="fill">Fill the square</button><button class="chip" type="button" data-z="fit">Show the whole picture</button></div>
+      <div class="btns"><button class="chip" type="button" data-c="">Cancel</button><button class="pill-btn" type="button" data-c="yes">Save cover</button></div></div>`;
+    w.hidden = false;
+    const canvas = $('canvas', w), ctx = canvas.getContext('2d'), slider = $('input[type=range]', w);
+    const draw = () => {
+      v.z = Math.max(MIN, Math.min(MAX, v.z));
+      // the picture can't be dragged further than its own edge (or, when smaller than the square, outside it)
+      const scale = v.z / Math.min(img.width, img.height), lx = Math.abs(img.width * scale - 1) / 2, ly = Math.abs(img.height * scale - 1) / 2;
+      v.ox = Math.max(-lx, Math.min(lx, v.ox)); v.oy = Math.max(-ly, Math.min(ly, v.oy));
+      drawCover(ctx, canvas.width, img, v);
+      slider.value = Math.round(Math.log(v.z / MIN) / Math.log(MAX / MIN) * 1000);
+      slider.style.setProperty('--p', slider.value / 10 + '%');
+    };
+    const zoomTo = (z, px = 0, py = 0) => { // px/py: the point to keep still, from the centre, in square widths
+      const next = Math.max(MIN, Math.min(MAX, z)), k = next / v.z;
+      v = { z: next, ox: px - (px - v.ox) * k, oy: py - (py - v.oy) * k }; draw();
+    };
+    slider.oninput = () => zoomTo(MIN * (MAX / MIN) ** (slider.value / 1000));
+    canvas.onwheel = e => {
+      e.preventDefault();
+      const r = canvas.getBoundingClientRect();
+      zoomTo(v.z * Math.exp(-e.deltaY * 0.0015), (e.clientX - r.left) / r.width - 0.5, (e.clientY - r.top) / r.height - 0.5);
+    };
+    let from = null;
+    canvas.onpointerdown = e => { from = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); canvas.classList.add('drag'); };
+    canvas.onpointermove = e => {
+      if (!from) return;
+      const size = canvas.getBoundingClientRect().width;
+      v.ox += (e.clientX - from.x) / size; v.oy += (e.clientY - from.y) / size; from = { x: e.clientX, y: e.clientY }; draw();
+    };
+    canvas.onpointerup = canvas.onpointercancel = () => { from = null; canvas.classList.remove('drag'); };
+    canvas.onkeydown = e => {
+      const step = e.shiftKey ? 0.1 : 0.02;
+      if (e.key === 'ArrowLeft') v.ox -= step; else if (e.key === 'ArrowRight') v.ox += step;
+      else if (e.key === 'ArrowUp') v.oy -= step; else if (e.key === 'ArrowDown') v.oy += step;
+      else if (e.key === '+' || e.key === '=') v.z *= 1.08; else if (e.key === '-') v.z /= 1.08; else return;
+      e.preventDefault(); e.stopPropagation(); draw(); // not the player's seek shortcuts
+    };
+    $$('[data-z]', w).forEach(b => { b.onclick = () => { v = { z: b.dataset.z === 'fit' ? fit : 1, ox: 0, oy: 0 }; draw(); }; });
+    const done = () => { w.hidden = true; w.innerHTML = ''; modal.close = null; res(); };
+    modal.close = done;
+    $('[data-c=""]', w).onclick = done;
+    $('[data-c="yes"]', w).onclick = async e => {
+      e.target.disabled = true;
+      await saveCover(pid, img, v, isNew);
+      done();
+    };
+    w.onmousedown = null; // a drag that ends outside the box must not throw the work away
+    draw(); canvas.focus();
+  });
+}
+async function saveCover(pid, img, v, isNew) {
+  const jpeg = (width, height, paint, quality) => {
+    const c = document.createElement('canvas'); c.width = width; c.height = height;
+    paint(c.getContext('2d'));
+    return new Promise(res => c.toBlob(res, 'image/jpeg', quality));
+  };
+  const send = async (path, blob) => {
+    const r = await fetch(`/api/playlists/${pid}/${path}`, { method: 'POST', body: blob, headers: { 'Content-Type': 'image/jpeg' } });
     if (!r.ok) throw new Error(r.statusText);
+  };
+  try {
+    if (isNew) { // keep the whole picture (no larger than 1600 px) for later adjustments
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height)), ow = Math.round(img.width * k), oh = Math.round(img.height * k);
+      await send('cover/original', await jpeg(ow, oh, x => { x.fillStyle = '#1b1b1e'; x.fillRect(0, 0, ow, oh); x.drawImage(img, 0, 0, ow, oh); }, 0.9));
+    }
+    await send('cover', await jpeg(600, 600, x => drawCover(x, 600, img, v), 0.88));
+    const all = lsGet('vinyl.coverCrop', {}); all[pid] = v; lsSet('vinyl.coverCrop', all);
     await refreshPlaylists(); renderRoute(true); toast('Cover updated');
-  } catch { toast("Couldn't use that picture"); }
+  } catch { toast("Couldn't save the cover", { retry: () => saveCover(pid, img, v, isNew) }); }
 }
 async function removePlaylistCover(pid) {
   try { await api(`/api/playlists/${pid}/cover`, { method: 'DELETE' }); } catch { toast("Couldn't remove the cover"); return; }
@@ -1817,6 +1911,7 @@ function playlistMenu(pid, x, y) {
     { sep: 1 },
     { label: pl.pinned ? 'Unpin' : 'Pin to top', icon: ICON.pin, run: () => togglePin(pid) },
     { label: 'Change cover…', icon: ICON.image, run: () => pickPlaylistCover(pid) },
+    ...(pl.cover ? [{ label: 'Adjust cover…', icon: ICON.image, run: () => adjustPlaylistCover(pid) }] : []),
     ...(pl.cover ? [{ label: 'Remove cover', icon: ICON.trash, run: () => removePlaylistCover(pid) }] : []),
     { label: 'Rename', icon: ICON.edit, run: () => renamePlaylist(pid) },
     { label: 'Delete playlist', icon: ICON.trash, danger: true, run: () => deletePlaylist(pid) },
