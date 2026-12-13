@@ -72,22 +72,24 @@ const shuffled = (arr, r = Math.random) => { const a = arr.slice(); for (let i =
 
 /* One toast per message: repeating it (clicking "Check for updates" over and over) restarts the same toast instead of
    stacking another. `retry` adds a Retry button (and keeps the toast up longer) for errors that can simply be tried again. */
-function toast(msg, { retry = null } = {}) {
-  const box = $('#toasts');
-  let el = [...box.children].find(t => t.dataset.msg === msg);
+function toast(msg, { retry = null, undo = null } = {}) {
+  const box = $('#toasts'), action = undo || retry;
+  // every Undo is its own toast: merging two would lose the first one's way back
+  let el = undo ? null : [...box.children].find(t => t.dataset.msg === msg);
   if (el) { clearTimeout(el._t); el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; }
   else {
-    el = document.createElement('div'); el.className = 'toast'; el.dataset.msg = msg;
+    el = document.createElement('div'); el.className = 'toast'; if (!undo) el.dataset.msg = msg;
     const text = document.createElement('span'); text.textContent = msg; el.append(text);
     box.append(el);
+    while (box.children.length > 4) box.firstElementChild.remove();
   }
   const old = el.querySelector('.toast-act'); if (old) old.remove();
-  if (retry) {
-    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'toast-act'; btn.textContent = 'Retry';
-    btn.onclick = () => { el.remove(); retry(); };
+  if (action) {
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'toast-act'; btn.textContent = undo ? 'Undo' : 'Retry';
+    btn.onclick = () => { el.remove(); action(); };
     el.append(btn); el.classList.add('has-act');
   }
-  el._t = setTimeout(() => el.remove(), retry ? 7000 : 2800);
+  el._t = setTimeout(() => el.remove(), undo ? 8000 : retry ? 7000 : 2800);
 }
 
 /* ------------------------------------------------------------------ data */
@@ -2044,10 +2046,43 @@ async function addToPlaylist(pid, ids) {
   toast(dupes ? `Added ${plural(fresh.length, 'song')} to ${name} · ${dupes} already there` : `Added to ${name}`);
   if (route.name === 'playlist' && route.arg === pid) renderRoute(true);
 }
-async function removeFromPlaylist(pid, id) {
-  await api(`/api/playlists/${pid}/tracks/${enc(id)}`, { method: 'DELETE' });
-  await refreshPlaylists(); renderRoute(true); toast('Removed from playlist');
+/* Takes songs out of a playlist, with an Undo that puts each one back where it was.
+   Positions are judged against the fullest order seen: after removing two neighbours one at a time, the second Undo
+   still has to know the first song sits before it. The order is replaced once the playlist changes any other way
+   (songs added or dragged around), which shows as the current list no longer fitting inside it. */
+const fullOrder = new Map(); // playlist id -> order to put songs back into
+const fitsIn = (list, full) => { let i = 0; for (const id of full) if (id === list[i]) i++; return i === list.length; };
+async function takeOutOfPlaylist(pid, ids) {
+  const pl = S.playlists.find(p => p.id === pid); if (!pl) return;
+  const current = [...(pl.track_ids || [])], name = pl.name;
+  let before = fullOrder.get(pid);
+  if (!before || !fitsIn(current, before)) before = current;
+  fullOrder.set(pid, before);
+  try { await api(`/api/playlists/${pid}/tracks/batch-remove`, { method: 'POST', body: { track_ids: ids } }); }
+  catch (e) { toast(e.message, { retry: () => takeOutOfPlaylist(pid, ids) }); return; }
+  await refreshPlaylists(); renderRoute(true);
+  const what = ids.length === 1 ? `“${trackOf(ids[0])?.title || 'song'}”` : plural(ids.length, 'song');
+  toast(`Removed ${what} from ${name}`, { undo: () => putBackInPlaylist(pid, ids, before) });
 }
+async function putBackInPlaylist(pid, ids, before) {
+  const pl = S.playlists.find(p => p.id === pid); if (!pl) { toast('That playlist no longer exists'); return; }
+  const now = [...(pl.track_ids || [])];
+  const back = before.filter(id => ids.includes(id) && !now.includes(id) && trackOf(id)); // not re-added meanwhile, file still there
+  if (!back.length) return;
+  const order = [...now];
+  for (const id of back) { // after the nearest song that was before it and is still in the playlist
+    let at = 0;
+    for (let i = before.indexOf(id) - 1; i >= 0; i--) { const j = order.indexOf(before[i]); if (j >= 0) { at = j + 1; break; } }
+    order.splice(at, 0, id);
+  }
+  try {
+    await api(`/api/playlists/${pid}/tracks`, { method: 'POST', body: { track_ids: back } });
+    await api(`/api/playlists/${pid}/order`, { method: 'PUT', body: { track_ids: order } });
+  } catch (e) { await refreshPlaylists(); toast(e.message, { retry: () => putBackInPlaylist(pid, ids, before) }); return; }
+  await refreshPlaylists(); renderRoute(true);
+  toast(back.length === 1 ? 'Song put back' : `${back.length} songs put back`);
+}
+const removeFromPlaylist = (pid, id) => takeOutOfPlaylist(pid, [id]);
 async function deleteTrack(t) {
   if (!await modal({ title: 'Delete from library?', text: `"${t.title}" will be deleted from disk. This cannot be undone.`, ok: 'Delete', danger: true })) return;
   await api(`/api/tracks/${enc(t.id)}`, { method: 'DELETE' });
@@ -2171,13 +2206,7 @@ async function deleteMany(ids) {
   renderLibrary(); renderRoute(true);
   toast(`Deleted ${plural(r.deleted ?? ids.length, 'song')}`);
 }
-async function removeManyFromPlaylist(pid, ids) {
-  const pl = S.playlists.find(p => p.id === pid);
-  try { await api(`/api/playlists/${pid}/tracks/batch-remove`, { method: 'POST', body: { track_ids: ids } }); }
-  catch (e) { toast(e.message); return; }
-  await refreshPlaylists(); renderRoute(true);
-  toast(`Removed ${plural(ids.length, 'song')} from ${pl?.name || 'the playlist'}`);
-}
+const removeManyFromPlaylist = (pid, ids) => takeOutOfPlaylist(pid, ids);
 async function moveToPlaylist(ids, from, to) {
   const target = S.playlists.find(p => p.id === to);
   try {
