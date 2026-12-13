@@ -1,0 +1,782 @@
+"""The library: tracks on disk plus the JSON records that describe them (metadata, play counts,
+loudness, download sources, settings, playlists)."""
+
+import json
+import math
+import re
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from ..base import store, util
+from ..base.store import lock, paths, read_arr, read_obj, save
+
+AUDIO_EXTS = ["mp3", "wav", "m4a", "flac", "ogg", "opus", "aac"]
+TRANSITION_MODES = ["off", "gapless", "crossfade"]
+TARGET_LUFS = -14.0  # what every track is levelled to (streaming-service norm)
+
+
+def _number(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _text(v) -> str:
+    return v if isinstance(v, str) else ""
+
+
+# ---------------- file helpers ----------------
+
+
+def mtime(path: Path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def find_track_paths() -> list:
+    library = paths().library
+    library.mkdir(parents=True, exist_ok=True)
+    try:
+        found = [p for p in library.iterdir() if p.suffix[1:].lower() in AUDIO_EXTS and p.is_file()]
+    except OSError:
+        found = []
+    return sorted(found, key=lambda p: p.name.lower())
+
+
+def safe_track_path(track_id: str):
+    """The library file for a track id, or None if the id isn't a plain filename inside the
+    library (ids arrive from the client)."""
+    if not track_id or track_id in (".", "..") or "\0" in track_id:
+        return None
+    path = paths().library / track_id
+    try:
+        if path.parent.resolve(strict=True) != paths().library.resolve(strict=True):
+            return None
+    except OSError:
+        return None
+    return path if path.name == track_id else None
+
+
+def cover_path_for(audio: Path) -> Path:
+    return paths().covers / f"{audio.stem}.jpg"
+
+
+def cover_url(audio: Path):
+    cover = cover_path_for(audio)
+    if not cover.is_file():
+        return None
+    return f"/covers/{util.quote(cover.name)}?v={int(mtime(cover) or 0)}"
+
+
+# ---------------- durations ----------------
+
+
+def _ffprobe_duration(path: Path):
+    try:
+        out = util.run(["ffprobe", "-v", "quiet", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path])
+    except OSError as e:
+        store.warn(f"ffprobe couldn't read the length of {path.name}: {e}")
+        return None
+    try:
+        value = float(out.stdout.decode("utf-8", "replace").strip())
+    except ValueError:
+        value = None
+    if value is None or not math.isfinite(value):
+        store.warn(f"ffprobe couldn't read the length of {path.name}")
+        return None
+    return value
+
+
+# Song lengths are remembered in data/durations.json (name -> [mtime, seconds]) so a launch
+# doesn't re-run ffprobe (~0.15 s each) over the whole library.
+class _Durations:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.map = None
+        self.dirty = False
+
+    def loaded(self) -> dict:  # call with self.lock held
+        if self.map is None:
+            self.map = {
+                k: (v[0], v[1])
+                for k, v in read_obj(paths().durations).items()
+                if isinstance(v, list) and len(v) > 1 and _number(v[0]) is not None and _number(v[1]) is not None
+            }
+        return self.map
+
+
+_durations = _Durations()
+
+
+def _cached_duration(name: str, m: float):
+    with _durations.lock:
+        hit = _durations.loaded().get(name)
+    return hit[1] if hit and abs(hit[0] - m) < 1e-3 else None
+
+
+def track_duration(path: Path) -> float:
+    """Length in seconds, from the cache when the file is unchanged."""
+    m = mtime(path)
+    if m is None:
+        return 0.0
+    cached = _cached_duration(path.name, m)
+    if cached is not None:
+        return cached
+    d = _ffprobe_duration(path)
+    if d is None:
+        return 0.0  # failures aren't remembered
+    with _durations.lock:
+        _durations.loaded()[path.name] = (m, d)
+        _durations.dirty = True
+    return d
+
+
+def warm_durations(tracks: list) -> None:
+    """Measures every uncached song up front, several at a time."""
+    missing = [p for p in tracks if mtime(p) is not None and _cached_duration(p.name, mtime(p) or 0) is None]
+    if len(missing) < 2:
+        return
+    with ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
+        list(pool.map(track_duration, missing))
+    flush_durations()
+
+
+def flush_durations() -> None:
+    with _durations.lock:
+        if not _durations.dirty:
+            return
+        _durations.dirty = False
+        snapshot = {k: [m, s] for k, (m, s) in _durations.loaded().items()}
+    try:
+        store.write_json(paths().durations, snapshot, pretty=False, backup=False)
+    except OSError:
+        pass
+
+
+def _spawn(target, *args) -> None:
+    threading.Thread(target=target, args=args, daemon=True).start()
+
+
+def start_background_tasks() -> None:
+    # Read every song's length now, while the window is still opening, so the first request for
+    # the library doesn't have to wait for ffprobe.
+    _spawn(lambda: warm_durations(find_track_paths()))
+
+    def later():
+        time.sleep(8)
+        backfill_albums_async()
+
+    def flusher():
+        while True:
+            time.sleep(3)
+            flush_durations()
+
+    _spawn(later)
+    _spawn(flusher)
+
+
+def start_services() -> None:
+    """The background work the running app does. Measuring loudness runs ffmpeg over every new
+    song, so it waits for the first screen to load."""
+    start_background_tasks()
+
+    def later():
+        time.sleep(5)
+        scan_loudness_async()
+
+    _spawn(later)
+
+
+# ---------------- metadata (user-edited names) ----------------
+
+
+def load_meta() -> dict:
+    return read_obj(paths().meta)
+
+
+def save_meta(meta: dict) -> None:
+    save(paths().meta, meta)
+
+
+def _meta_entry(meta: dict, name: str) -> dict:
+    entry = meta.get(name)
+    return entry if isinstance(entry, dict) else {}
+
+
+def name_fields(path: Path, meta: dict):
+    """(title, artist) - by default from an "Artist - Title.ext" filename; a title/artist stored
+    in the metadata file takes precedence."""
+    name = path.stem.replace("\u29f8", "/")
+    artist, sep, title = name.partition(" - ")
+    if not sep:
+        artist, title = "", name
+    override = _meta_entry(meta, path.name)
+    if isinstance(override.get("title"), str):
+        title = override["title"]
+    if isinstance(override.get("artist"), str):
+        artist = override["artist"]
+    return title, artist
+
+
+def remember_real_names(final_path: Path, title: str, artist: str) -> None:
+    """Filenames can't hold / \\ : * ? " < > | so they're swapped for "_" on disk. When the real
+    title/artist differ from what the filename gives back only in punctuation, keep them in the
+    metadata file (flagged "auto" so the song doesn't count as user-edited)."""
+    title, artist = title.strip(), artist.strip()
+    if not title:
+        return
+    on_disk = name_fields(final_path, {})
+    if (title, artist) == on_disk:
+        return
+    if util.words(title) != util.words(on_disk[0]) or util.words(artist) != util.words(on_disk[1]):
+        return
+    with lock():
+        meta = load_meta()
+        meta[final_path.name] = {"title": title, "artist": artist, "auto": True}
+        save_meta(meta)
+
+
+# ---------------- stats ----------------
+
+
+def load_stats() -> dict:
+    return read_obj(paths().stats)
+
+
+def save_stats(stats: dict) -> None:
+    save(paths().stats, stats)
+
+
+def plays_of(stats: dict, name: str) -> int:
+    return int(_number(stats.get(name)) or 0)
+
+
+def record_play(track_id: str) -> int:
+    with lock():
+        stats = load_stats()
+        n = plays_of(stats, track_id) + 1
+        stats[track_id] = n
+        save_stats(stats)
+        # Timestamped listening history (newest last, capped) feeds "recently played" and the
+        # recommendations. It is only ever appended to: one short line per play.
+        _append_history(track_id)
+    return n
+
+
+# ---------------- listening history ----------------
+# data/history.jsonl: one {"id", "at"} object per line, oldest first.
+
+HISTORY_CAP = 2000
+_history = {"lines": None, "checked_end": False}
+
+
+def _migrate_history() -> None:
+    """Older versions kept history as one JSON array in history.json: convert it once."""
+    legacy = paths().data / "history.json"
+    if paths().history.exists() or not legacy.is_file():
+        return
+    _write_history(read_arr(legacy))
+    try:
+        store.replace(legacy, paths().data / "history.json.migrated")
+    except OSError:
+        pass
+
+
+def _write_history(entries: list) -> None:
+    text = "".join(store.dumps(e, pretty=False) + "\n" for e in entries)
+    tmp = paths().history.with_name("history.jsonl.tmp")
+    try:
+        tmp.write_bytes(text.encode("utf-8"))
+        store.replace(tmp, paths().history)
+        _history["lines"] = len(entries)
+    except OSError as e:
+        store.error(f"Couldn't write the listening history: {e}")
+
+
+def _append_history(track_id: str) -> None:
+    _migrate_history()
+    prefix = ""
+    if not _history["checked_end"]:  # after a crash the file may end in a half-written line
+        _history["checked_end"] = True
+        try:
+            with open(paths().history, "rb") as f:
+                f.seek(-1, 2)
+                if f.read(1) != b"\n":
+                    prefix = "\n"
+        except OSError:
+            pass
+    line = prefix + store.dumps({"id": track_id, "at": store.now()}, pretty=False) + "\n"
+    try:
+        with open(paths().history, "ab") as f:
+            f.write(line.encode("utf-8"))
+    except OSError as e:
+        store.error(f"Couldn't write the listening history: {e}")
+        return
+    _history["lines"] = len(load_history()) if _history["lines"] is None else _history["lines"] + 1
+    if _history["lines"] > HISTORY_CAP + HISTORY_CAP // 4:
+        _write_history(load_history()[-HISTORY_CAP:])
+
+
+def load_history() -> list:
+    """The most recent plays, oldest first. A half-written last line is skipped."""
+    _migrate_history()
+    try:
+        text = paths().history.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    entries = []
+    for line in text.split("\n"):
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            pass
+    return entries[-HISTORY_CAP:]
+
+
+def clear_history() -> None:
+    _write_history([])
+
+
+# ---------------- likes ----------------
+# data/likes.json: [{"id": <track id>, "at": <unix time>}], oldest first.
+
+
+def load_likes() -> list:
+    return read_arr(paths().likes)
+
+
+def set_liked(track_id: str, liked: bool) -> bool:
+    with lock():
+        likes = load_likes()
+        present = any(isinstance(e, dict) and e.get("id") == track_id for e in likes)
+        if liked and not present:
+            likes.append({"id": track_id, "at": store.now()})
+            save(paths().likes, likes)
+        elif not liked and present:
+            save(paths().likes, [e for e in likes if not (isinstance(e, dict) and e.get("id") == track_id)])
+    return liked
+
+
+# ---------------- loudness ----------------
+
+# _LOUDNESS_LOCK guards reading and writing loudness.json and is only held for that moment;
+# _MEASURE_LOCK keeps ffmpeg to one measurement at a time.
+_LOUDNESS_LOCK = threading.Lock()
+_MEASURE_LOCK = threading.Lock()
+_scan_running = threading.Lock()
+LUFS_RE = re.compile(r"I:\s+(-?\d+(?:\.\d+)?)\s+LUFS")
+PEAK_RE = re.compile(r"Peak:\s+(-?\d+(?:\.\d+)?)\s+dBFS")
+
+
+def load_loudness() -> dict:
+    return read_obj(paths().loudness)
+
+
+def _measure_loudness(path: Path):
+    """(integrated LUFS, peak dBFS), or None if it can't be measured."""
+    try:
+        out = util.run(["ffmpeg", "-nostats", "-hide_banner", "-i", path, "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"])
+    except OSError as e:
+        store.warn(f"Loudness measurement failed for {path.name}: {e}")
+        return None
+    summary = out.stderr.decode("utf-8", "replace").split("Summary:")[-1]
+    lufs, peak = LUFS_RE.findall(summary), PEAK_RE.findall(summary)
+    return (float(lufs[-1]), float(peak[-1])) if lufs and peak else None
+
+
+def _gain_db_from(lufs: float, peak: float) -> float:
+    """Gain to reach the target loudness, capped so boosting never clips and one odd file can't
+    swing too far."""
+    return round(max(min(TARGET_LUFS - lufs, -peak - 1.0), -15.0), 2)
+
+
+def cached_gain_db(path: Path, loudness: dict):
+    entry = loudness.get(path.name)
+    if not isinstance(entry, dict):
+        return None
+    m, lufs, peak = (_number(entry.get(k)) for k in ("mtime", "lufs", "peak"))
+    current = mtime(path)
+    if None in (m, lufs, peak, current) or abs(m - current) >= 1e-3:
+        return None
+    return _gain_db_from(lufs, peak)
+
+
+def ensure_loudness(path: Path):
+    """Measures (if not cached) and returns the gain in dB, or None."""
+
+    def cached():
+        with _LOUDNESS_LOCK:
+            return cached_gain_db(path, load_loudness())
+
+    gain = cached()
+    if gain is not None:
+        return gain
+    with _MEASURE_LOCK:
+        gain = cached()
+        if gain is not None:
+            return gain  # measured by someone else while this waited its turn
+        measured = _measure_loudness(path)  # the slow part, with loudness.json free for others
+        if measured is None:
+            return None
+        with _LOUDNESS_LOCK:
+            if not path.is_file():
+                return None  # deleted while it was being measured: don't write it back
+            loudness = load_loudness()
+            loudness[path.name] = {"mtime": mtime(path), "lufs": measured[0], "peak": measured[1]}
+            save(paths().loudness, loudness)
+        return _gain_db_from(*measured)
+
+
+def scan_loudness_async() -> None:
+    if not _scan_running.acquire(blocking=False):
+        return
+
+    def scan():
+        try:
+            for path in find_track_paths():
+                ensure_loudness(path)
+        finally:
+            _scan_running.release()
+
+    _spawn(scan)
+
+
+# ---------------- track -> JSON ----------------
+
+
+def track_to_dict(path: Path, stats: dict, loudness: dict, meta: dict) -> dict:
+    title, artist = name_fields(path, meta)
+    name = path.name
+    entry = meta.get(name)
+    return {
+        "edited": isinstance(entry, dict) and entry.get("auto") is not True,
+        "gain_db": cached_gain_db(path, loudness),
+        "id": name,
+        "title": title,
+        "artist": artist,
+        "duration": track_duration(path),
+        "cover": cover_url(path),
+        "album": _text(_meta_entry(meta, name).get("album")),
+        "plays": plays_of(stats, name),
+        "added": mtime(path) or 0.0,
+    }
+
+
+# ---------------- download sources (duplicate detection) ----------------
+# A stable source key ("yt:<video id>" / "spotify:<track id>") -> the library filename.
+
+SPOTIFY_KEY_RE = re.compile(r"open\.spotify\.com/(?:intl-[a-z]+/)?track/([A-Za-z0-9]+)|spotify:track:([A-Za-z0-9]+)")
+YT_KEY_RE = re.compile(r"(?:[?&]v=|youtu\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
+
+
+def load_sources() -> dict:
+    return read_obj(paths().sources)
+
+
+def source_key(url: str):
+    m = SPOTIFY_KEY_RE.search(url)
+    if m:
+        return f"spotify:{m.group(1) or m.group(2)}"
+    if "youtube.com" in url or "youtu.be" in url:
+        m = YT_KEY_RE.search(url)
+        if m:
+            return f"yt:{m.group(1)}"
+    return None
+
+
+def existing_for_source(key):
+    """Path of the library file already downloaded from this source, if it still exists."""
+    if not key:
+        return None
+    with lock():
+        name = load_sources().get(key)
+    if not isinstance(name, str):
+        return None
+    path = paths().library / name
+    return path if path.is_file() else None
+
+
+def record_source(key: str, filename: str) -> None:
+    with lock():
+        sources = load_sources()
+        sources[key] = filename
+        save(paths().sources, sources)
+
+
+# ---------------- settings ----------------
+
+
+def _default_settings() -> dict:
+    return {
+        "accent_color": "#ffffff",
+        "normalize_volume": True,
+        "transition_mode": "gapless",  # off | gapless | crossfade
+        "crossfade_seconds": 5,
+        "lyrics_enabled": True,
+    }
+
+
+def load_settings() -> dict:
+    settings = _default_settings()
+    for k, v in read_obj(paths().settings).items():
+        if k in settings:
+            settings[k] = v
+    return settings
+
+
+def save_settings(settings: dict) -> None:
+    save(paths().settings, settings)
+
+
+def lyrics_enabled() -> bool:
+    return load_settings()["lyrics_enabled"] is not False
+
+
+# ---------------- playlists ----------------
+
+
+def load_playlists() -> list:
+    return [p for p in read_arr(paths().playlists) if isinstance(p, dict)]
+
+
+def save_playlists(playlists: list) -> None:
+    save(paths().playlists, playlists)
+
+
+def find_playlist(playlists: list, pid: str):
+    return next((p for p in playlists if p.get("id") == pid), None)
+
+
+def track_ids_of(playlist: dict) -> list:
+    ids = playlist.get("track_ids")
+    return [t for t in ids if isinstance(t, str)] if isinstance(ids, list) else []
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex
+
+
+def create_playlist_record(name: str) -> dict:
+    with lock():
+        playlists = load_playlists()
+        playlist = {"id": new_id(), "name": name, "track_ids": [], "created": store.now()}
+        playlists.append(playlist)
+        save_playlists(playlists)
+    return dict(playlist)
+
+
+def rename_playlist_record(pid: str, name: str) -> None:
+    with lock():
+        playlists = load_playlists()
+        playlist = find_playlist(playlists, pid)
+        if playlist:
+            playlist["name"] = name
+            save_playlists(playlists)
+
+
+def add_track_to_playlist_record(pid: str, track_id: str) -> None:
+    with lock():
+        playlists = load_playlists()
+        playlist = find_playlist(playlists, pid)
+        if playlist and track_id not in track_ids_of(playlist):
+            playlist["track_ids"] = track_ids_of(playlist) + [track_id]
+            save_playlists(playlists)
+
+
+# ---------------- deleting ----------------
+
+
+def _remove_if_file(path: Path) -> bool:
+    try:
+        if path.is_file():
+            path.unlink()
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def delete_tracks(track_ids: list) -> int:
+    """Deletes song files (and covers) and scrubs them from playlists, play counts and saved
+    edits. Returns how many files were removed."""
+    from ..music import lyrics
+
+    deleted, gone = 0, set()
+    for track_id in track_ids:
+        path = safe_track_path(track_id)
+        if path is None:
+            continue
+        gone.add(track_id)
+        deleted += _remove_if_file(path)
+        _remove_if_file(cover_path_for(path))
+    if not gone:
+        return 0
+    invalidate_library_cache()
+    with lock():
+        playlists = load_playlists()
+        for playlist in playlists:
+            playlist["track_ids"] = [t for t in track_ids_of(playlist) if t not in gone]
+        save_playlists(playlists)
+        for load, write in ((load_stats, save_stats), (load_meta, save_meta)):
+            data = load()
+            kept = {k: v for k, v in data.items() if k not in gone}
+            if len(kept) != len(data):
+                write(kept)
+        likes = load_likes()
+        kept_likes = [e for e in likes if not (isinstance(e, dict) and e.get("id") in gone)]
+        if len(kept_likes) != len(likes):
+            save(paths().likes, kept_likes)
+        history = load_history()
+        kept_history = [e for e in history if not (isinstance(e, dict) and e.get("id") in gone)]
+        if len(kept_history) != len(history):
+            _write_history(kept_history)
+    for track_id in gone:
+        _remove_if_file(lyrics.cache_path(track_id))
+    with _LOUDNESS_LOCK:
+        loudness = load_loudness()
+        kept = {k: v for k, v in loudness.items() if k not in gone}
+        if len(kept) != len(loudness):
+            save(paths().loudness, kept)
+    return deleted
+
+
+# ---------------- albums ----------------
+# Album names live in the metadata file next to title/artist. Catalog downloads know theirs;
+# everything else is looked up once on the iTunes catalog in the background ("album_checked"
+# stops a song with no match being looked up again).
+
+
+def remember_album(path: Path, album: str) -> None:
+    album = (album or "").strip()
+    if not album:
+        return
+    with lock():
+        meta = load_meta()
+        entry = meta.get(path.name) if isinstance(meta.get(path.name), dict) else {"auto": True}
+        entry["album"] = album
+        entry["album_checked"] = True
+        meta[path.name] = entry
+        save_meta(meta)
+
+
+def _mark_album_checked(name: str) -> None:
+    with lock():
+        meta = load_meta()
+        entry = meta.get(name) if isinstance(meta.get(name), dict) else {"auto": True}
+        entry["album_checked"] = True
+        meta[name] = entry
+        save_meta(meta)
+
+
+def clean_album(name: str) -> str:
+    """"Boston - Single" / "Boston - EP" -> "Boston"."""
+    n = name.strip()
+    for suffix in (" - Single", " - EP"):
+        if n.endswith(suffix):
+            return n[: -len(suffix)].strip()
+    return n
+
+
+def _lookup_album(title: str, artist: str, duration: float):
+    from ..music import lyrics
+
+    term = util.quote_all(f"{artist} {title}".strip())
+    try:
+        url = f"https://itunes.apple.com/search?media=music&entity=song&limit=8&term={term}"
+        results = json.loads(util.http_get_text(url, 12, 2))["results"]
+    except (util.HttpError, ValueError, KeyError, TypeError):
+        return None
+    want_title = util.words(lyrics.clean_title(title))
+    want_artist = util.words(lyrics.first_artist(artist))
+    best = None
+    for r in results:
+        t, a, album = r.get("trackName"), r.get("artistName"), r.get("collectionName")
+        if not (t and a and album) or util.words(lyrics.clean_title(t)) != want_title:
+            continue
+        ra = util.words(a)
+        if want_artist and want_artist not in ra and ra not in want_artist:
+            continue
+        diff = abs((r.get("trackTimeMillis") or 0) / 1000 - duration) if duration > 0 else 0.0
+        if diff <= 15 and (best is None or diff < best[0]):
+            best = (diff, clean_album(album))
+    return best[1] if best and best[1] else None
+
+
+_albums_running = threading.Lock()
+
+
+def backfill_albums_async() -> None:
+    """Looks up the album of every song that doesn't have one yet, politely, one at a time."""
+    if not _albums_running.acquire(blocking=False):
+        return
+
+    def fill():
+        try:
+            while True:  # songs added while this runs are picked up by going round again
+                meta = load_meta()
+                todo = [
+                    (p, *name_fields(p, meta))
+                    for p in find_track_paths()
+                    if not _meta_entry(meta, p.name).get("album_checked") and not _meta_entry(meta, p.name).get("album")
+                ]
+                if not todo:
+                    return
+                for path, title, artist in todo:
+                    if not path.is_file():
+                        _mark_album_checked(path.name)
+                        continue
+                    album = _lookup_album(title, artist, track_duration(path))
+                    if album:
+                        remember_album(path, album)
+                    else:
+                        _mark_album_checked(path.name)
+                    time.sleep(0.45)
+        finally:
+            _albums_running.release()
+
+    _spawn(fill)
+
+
+# ---------------- cached library list ----------------
+# The finished JSON is kept in memory and rebuilt only when a song or cover file was added or
+# removed (the folders' modified times changed) or a file that feeds the list was written
+# (DATA_VERSION). A minute is the longest it is ever reused.
+
+_cache = {"key": None, "at": 0.0, "body": b""}
+_cache_lock = threading.Lock()
+
+
+def invalidate_library_cache() -> None:
+    """Call after adding or deleting files: Windows doesn't always update the folder's modified
+    time straight away, so the key alone can miss it."""
+    with _cache_lock:
+        _cache["key"] = None
+
+
+def _dir_stamp(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def library_sig() -> str:
+    """Changes when songs are added, removed or renamed, but not when only play counts change."""
+    return f"{_dir_stamp(paths().library)}-{_dir_stamp(paths().covers)}-{store.META_VERSION.value}"
+
+
+def library_json() -> bytes:
+    key = (_dir_stamp(paths().library), _dir_stamp(paths().covers), store.DATA_VERSION.value)
+    with _cache_lock:
+        if _cache["key"] == key and time.monotonic() - _cache["at"] < 60:
+            return _cache["body"]
+    stats, loudness, meta = load_stats(), load_loudness(), load_meta()
+    tracks = find_track_paths()
+    warm_durations(tracks)
+    body = store.dumps([track_to_dict(t, stats, loudness, meta) for t in tracks], pretty=False).encode("utf-8")
+    with _cache_lock:
+        _cache.update(key=key, at=time.monotonic(), body=body)
+    return body
