@@ -536,7 +536,14 @@ def route(req: Request) -> Response:
         case ("GET", ["api", "library", "sig"]):
             return ok({"sig": library.library_sig()})
         case ("GET", ["api", "library"]):
-            return Response(200, library.library_json(), {"Content-Type": "application/json"})
+            etag = f'"{library.library_sig()}"'
+            if req.headers.get("If-None-Match") == etag:
+                return Response(304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+            return Response(200, library.library_json(), {
+                "Content-Type": "application/json",
+                "ETag": etag,
+                "Cache-Control": "no-cache",
+            })
         case ("PATCH", ["api", "tracks", track_id, "meta"]):
             return edit_track_meta(track_id, req.obj())
         case ("GET", ["api", "tracks", track_id, "loudness"]):
@@ -745,8 +752,28 @@ class Handler(BaseHTTPRequestHandler):
             response = err(500, "Internal error")
         self._send(response)
 
+    GZIP_MIN_BYTES = 1024
+    GZIP_TYPES = ("text/", "application/json")
+
+    def _should_gzip(self, response: Response) -> bool:
+        if response.file is not None or response.status in (204, 304):
+            return False
+        if "Content-Encoding" in response.headers:
+            return False  # e.g. the static files, which are gzipped at compose time
+        if response.length < self.GZIP_MIN_BYTES:
+            return False
+        ct = response.headers.get("Content-Type", "")
+        if not any(ct.startswith(prefix) for prefix in self.GZIP_TYPES):
+            return False
+        return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
     def _send(self, response: Response):
         try:
+            if self._should_gzip(response):
+                body = gzip.compress(response.body, 6)
+                response.body = body
+                response.length = len(body)
+                response.headers["Content-Encoding"] = "gzip"
             self.send_response(response.status)
             for key, value in response.headers.items():
                 self.send_header(key, value)
