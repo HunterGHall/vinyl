@@ -52,8 +52,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(library.record_play("a.mp3"), 1)
         self.assertEqual(library.record_play("a.mp3"), 2)
         self.assertEqual([e["id"] for e in library.load_history()], ["a.mp3", "a.mp3"])
-        lines = store.paths().history.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(lines), 2)
+        self.assertEqual(db.connection().execute("SELECT COUNT(*) FROM history").fetchone()[0], 2)
 
     def test_deleting_scrubs_every_record(self):
         for name in ("a.mp3", "b.mp3"):

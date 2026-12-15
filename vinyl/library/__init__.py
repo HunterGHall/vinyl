@@ -303,77 +303,52 @@ def record_play(track_id: str) -> int:
 
 
 # ---------------- listening history ----------------
-# data/history.jsonl: one {"id", "at"} object per line, oldest first.
+# `history` table: one row per play, in insertion order. Kept trimmed to the most recent
+# HISTORY_CAP plays.
 
 HISTORY_CAP = 2000
-_history = {"lines": None, "checked_end": False}
-
-
-def _migrate_history() -> None:
-    """Older versions kept history as one JSON array in history.json: convert it once."""
-    legacy = paths().data / "history.json"
-    if paths().history.exists() or not legacy.is_file():
-        return
-    _write_history(read_arr(legacy))
-    try:
-        store.replace(legacy, paths().data / "history.json.migrated")
-    except OSError:
-        pass
-
-
-def _write_history(entries: list) -> None:
-    text = "".join(store.dumps(e, pretty=False) + "\n" for e in entries)
-    tmp = paths().history.with_name("history.jsonl.tmp")
-    try:
-        tmp.write_bytes(text.encode("utf-8"))
-        store.replace(tmp, paths().history)
-        _history["lines"] = len(entries)
-    except OSError as e:
-        store.error(f"Couldn't write the listening history: {e}")
 
 
 def _append_history(track_id: str) -> None:
-    _migrate_history()
-    prefix = ""
-    if not _history["checked_end"]:  # after a crash the file may end in a half-written line
-        _history["checked_end"] = True
-        try:
-            with open(paths().history, "rb") as f:
-                f.seek(-1, 2)
-                if f.read(1) != b"\n":
-                    prefix = "\n"
-        except OSError:
-            pass
-    line = prefix + store.dumps({"id": track_id, "at": store.now()}, pretty=False) + "\n"
-    try:
-        with open(paths().history, "ab") as f:
-            f.write(line.encode("utf-8"))
-    except OSError as e:
-        store.error(f"Couldn't write the listening history: {e}")
-        return
-    _history["lines"] = len(load_history()) if _history["lines"] is None else _history["lines"] + 1
-    if _history["lines"] > HISTORY_CAP + HISTORY_CAP // 4:
-        _write_history(load_history()[-HISTORY_CAP:])
+    conn = db.connection()
+    with conn:
+        conn.execute("INSERT INTO history(track_id, at) VALUES (?, ?)", (track_id, store.now()))
+        # Trim lazily, only when the overshoot is big enough that the occasional cleanup is cheap.
+        count = conn.execute("SELECT COUNT(*) FROM history").fetchone()[0]
+        if count > HISTORY_CAP + HISTORY_CAP // 4:
+            conn.execute(
+                "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?)",
+                (HISTORY_CAP,),
+            )
+
+
+def _write_history(entries: list) -> None:
+    """Replaces the listening history with `entries` (used when scrubbing deleted tracks)."""
+    conn = db.connection()
+    with conn:
+        conn.execute("DELETE FROM history")
+        conn.executemany(
+            "INSERT INTO history(track_id, at) VALUES (?, ?)",
+            [
+                (e["id"], float(e["at"]))
+                for e in entries
+                if isinstance(e, dict) and isinstance(e.get("id"), str) and _number(e.get("at")) is not None
+            ],
+        )
 
 
 def load_history() -> list:
-    """The most recent plays, oldest first. A half-written last line is skipped."""
-    _migrate_history()
-    try:
-        text = paths().history.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-    entries = []
-    for line in text.split("\n"):
-        try:
-            entries.append(json.loads(line))
-        except ValueError:
-            pass
-    return entries[-HISTORY_CAP:]
+    """The most recent plays, oldest first."""
+    rows = db.connection().execute(
+        "SELECT track_id, at FROM history ORDER BY id DESC LIMIT ?", (HISTORY_CAP,)
+    ).fetchall()
+    return [{"id": row["track_id"], "at": row["at"]} for row in reversed(rows)]
 
 
 def clear_history() -> None:
-    _write_history([])
+    conn = db.connection()
+    with conn:
+        conn.execute("DELETE FROM history")
 
 
 # ---------------- likes ----------------
