@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from vinyl import library
-from vinyl.base import store, util
+from vinyl.base import db, store, util
 from vinyl.music import download, lyrics
 from vinyl.system import deps, thumbbar
 
@@ -16,9 +16,11 @@ class LibraryTests(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp(prefix="vinyl-test-"))
         os.environ["MUSIC_HOME"] = str(self.home)
         store.reset_paths()
+        db.reset()
         self.lib = store.paths().library
 
     def tearDown(self):
+        db.reset()
         shutil.rmtree(self.home, ignore_errors=True)
         os.environ.pop("MUSIC_HOME", None)
         store.reset_paths()
@@ -71,6 +73,34 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(library.source_key("https://youtu.be/abcdefghijk"), "yt:abcdefghijk")
         self.assertEqual(library.source_key("https://open.spotify.com/intl-de/track/Ab12"), "spotify:Ab12")
         self.assertIsNone(library.source_key("https://example.com"))
+
+    def test_json_stores_are_lifted_into_the_database(self):
+        data = store.paths().data
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "stats.json").write_text(json.dumps({"a.mp3": 3, "b.mp3": 1}), encoding="utf-8")
+        (data / "durations.json").write_text(json.dumps({"a.mp3": [100.0, 42.5]}), encoding="utf-8")
+        (data / "loudness.json").write_text(
+            json.dumps({"a.mp3": {"mtime": 100.0, "lufs": -10.0, "peak": -1.0}}), encoding="utf-8"
+        )
+        (data / "metadata.json").write_text(
+            json.dumps({"a.mp3": {"title": "A", "artist": "X", "album_checked": True}}), encoding="utf-8"
+        )
+        (data / "sources.json").write_text(json.dumps({"yt:abc": "a.mp3"}), encoding="utf-8")
+        (data / "likes.json").write_text(json.dumps([{"id": "a.mp3", "at": 1.0}]), encoding="utf-8")
+        (data / "history.jsonl").write_text('{"id": "a.mp3", "at": 1.0}\n{"id": "b.mp3", "at": 2.0}\n', encoding="utf-8")
+
+        conn = db.connection()
+        self.assertEqual(dict(conn.execute("SELECT track_id, count FROM plays").fetchall()), {"a.mp3": 3, "b.mp3": 1})
+        self.assertEqual(conn.execute("SELECT seconds FROM durations WHERE track_id='a.mp3'").fetchone()[0], 42.5)
+        self.assertEqual(conn.execute("SELECT lufs FROM loudness WHERE track_id='a.mp3'").fetchone()[0], -10.0)
+        meta_row = conn.execute("SELECT title, artist, album_checked FROM meta WHERE track_id='a.mp3'").fetchone()
+        self.assertEqual((meta_row[0], meta_row[1], meta_row[2]), ("A", "X", 1))
+        self.assertEqual(conn.execute("SELECT track_id FROM sources WHERE source_key='yt:abc'").fetchone()[0], "a.mp3")
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM likes").fetchone()[0], 1)
+        self.assertEqual([r[0] for r in conn.execute("SELECT track_id FROM history ORDER BY id").fetchall()], ["a.mp3", "b.mp3"])
+        # Originals moved aside, so a second open does not do the work again.
+        self.assertFalse((data / "stats.json").exists())
+        self.assertTrue((data / "stats.json.migrated").exists())
 
 
 if __name__ == "__main__":
