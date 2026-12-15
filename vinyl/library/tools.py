@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .. import library
 from ..base import store, util
-from ..base.store import lock, paths, save
+from ..base.store import lock, paths
 
 # ---------------- finding duplicates ----------------
 # Two kinds: byte-identical files (whatever they're called), and the same song saved twice -
@@ -165,7 +165,7 @@ def merge_duplicates(groups: list):
         library.save_playlists(playlists)
         for track_id, count in merged_plays.items():
             library.set_play_count(track_id, count)
-        save(paths().sources, sources)
+        library.save_sources(sources)
     deleted = library.delete_tracks(removed) if removed else 0
     return len(removed), deleted
 

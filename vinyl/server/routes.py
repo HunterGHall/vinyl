@@ -216,18 +216,15 @@ def edit_track_meta(track_id: str, body: dict) -> Response:
     path = library.safe_track_path(track_id)
     if path is None or not path.is_file():
         return not_found()
-    with lock():
-        meta = library.load_meta()
-        if body.get("reset") is True or (isinstance(body.get("reset"), int) and body["reset"] != 0):
-            meta.pop(track_id, None)
-        else:
-            title, artist, album = (_str(body.get(k)).strip()[:200] for k in ("title", "artist", "album"))
-            if not title:
-                return err(400, "Title required")
-            meta[track_id] = {"title": title, "artist": artist, "album": album, "album_checked": True}
-        library.save_meta(meta)
+    if body.get("reset") is True or (isinstance(body.get("reset"), int) and body["reset"] != 0):
+        library.set_meta_entry(track_id, None)
+    else:
+        title, artist, album = (_str(body.get(k)).strip()[:200] for k in ("title", "artist", "album"))
+        if not title:
+            return err(400, "Title required")
+        library.set_meta_entry(track_id, {"title": title, "artist": artist, "album": album, "album_checked": True})
     library.invalidate_library_cache()
-    return ok(library.track_to_dict(path, library.load_stats(), library.load_loudness(), meta))
+    return ok(library.track_to_dict(path, library.load_stats(), library.load_loudness(), library.load_meta()))
 
 
 def batch_meta(body: dict) -> Response:
@@ -235,18 +232,15 @@ def batch_meta(body: dict) -> Response:
     if not isinstance(items, list) or not items:
         return err(400, "items required")
     updated = []
-    with lock():
-        meta = library.load_meta()
-        for item in (i for i in items if isinstance(i, dict)):
-            path = library.safe_track_path(_str(item.get("id")))
-            title = _str(item.get("title")).strip()[:200]
-            if path is None or not path.is_file() or not title:
-                continue
-            meta[path.name] = {"title": title, "artist": _str(item.get("artist")).strip()[:200]}
-            updated.append(path)
-        library.save_meta(meta)
+    for item in (i for i in items if isinstance(i, dict)):
+        path = library.safe_track_path(_str(item.get("id")))
+        title = _str(item.get("title")).strip()[:200]
+        if path is None or not path.is_file() or not title:
+            continue
+        library.set_meta_entry(path.name, {"title": title, "artist": _str(item.get("artist")).strip()[:200]})
+        updated.append(path)
     library.invalidate_library_cache()
-    stats, loudness = library.load_stats(), library.load_loudness()
+    stats, loudness, meta = library.load_stats(), library.load_loudness(), library.load_meta()
     return ok({"tracks": [library.track_to_dict(t, stats, loudness, meta) for t in updated]})
 
 
@@ -266,10 +260,10 @@ def delete_all_tracks() -> Response:
         for playlist in playlists:
             playlist["track_ids"] = []
         library.save_playlists(playlists)
-        library.save(paths().likes, [])
         library.clear_history()
-        library.save(paths().sources, {})
-        library.save_meta({})
+    library.clear_likes()
+    library.clear_sources()
+    library.save_meta({})
     library.clear_stats()
     library.clear_loudness()
     shutil.rmtree(paths().lyrics, ignore_errors=True)
@@ -576,9 +570,9 @@ def route(req: Request) -> Response:
             return ok(library.load_history())
         case ("DELETE", ["api", "history"]):  # reset what the recommendations learn from
             with lock():
-                library.save(p.likes, [])
                 library.clear_history()
-                library.clear_stats()
+            library.clear_likes()
+            library.clear_stats()
             return empty()
 
         # ---- lyrics ----

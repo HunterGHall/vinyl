@@ -157,12 +157,69 @@ def start_services() -> None:
 # ---------------- metadata (user-edited names) ----------------
 
 
+def _meta_row_to_entry(row) -> dict:
+    out = {}
+    if row["title"] is not None:
+        out["title"] = row["title"]
+    if row["artist"] is not None:
+        out["artist"] = row["artist"]
+    if row["album"] is not None:
+        out["album"] = row["album"]
+    if row["auto"]:
+        out["auto"] = True
+    if row["album_checked"]:
+        out["album_checked"] = True
+    return out
+
+
 def load_meta() -> dict:
-    return read_obj(paths().meta)
+    """{track_id: {title, artist, album, auto, album_checked}} - only the fields that are set."""
+    return {
+        row["track_id"]: _meta_row_to_entry(row)
+        for row in db.connection().execute(
+            "SELECT track_id, title, artist, album, auto, album_checked FROM meta"
+        )
+    }
+
+
+def _write_meta_entry(conn, track_id: str, entry: dict) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(track_id, title, artist, album, auto, album_checked)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            track_id,
+            entry.get("title") if isinstance(entry.get("title"), str) else None,
+            entry.get("artist") if isinstance(entry.get("artist"), str) else None,
+            entry.get("album") if isinstance(entry.get("album"), str) else None,
+            1 if entry.get("auto") is True else 0,
+            1 if entry.get("album_checked") is True else 0,
+        ),
+    )
 
 
 def save_meta(meta: dict) -> None:
-    save(paths().meta, meta)
+    """Replaces every stored metadata row with the contents of `meta` (dict of track_id -> entry
+    dict). An empty dict wipes the table."""
+    conn = db.connection()
+    with conn:
+        conn.execute("DELETE FROM meta")
+        for track_id, entry in meta.items():
+            if isinstance(entry, dict):
+                _write_meta_entry(conn, track_id, entry)
+    store.META_VERSION.bump()
+    store.DATA_VERSION.bump()
+
+
+def set_meta_entry(track_id: str, entry: dict | None) -> None:
+    """Writes one track's metadata (or clears it when `entry` is None)."""
+    conn = db.connection()
+    with conn:
+        if entry is None:
+            conn.execute("DELETE FROM meta WHERE track_id = ?", (track_id,))
+        else:
+            _write_meta_entry(conn, track_id, entry)
+    store.META_VERSION.bump()
+    store.DATA_VERSION.bump()
 
 
 def _meta_entry(meta: dict, name: str) -> dict:
@@ -188,7 +245,7 @@ def name_fields(path: Path, meta: dict):
 def remember_real_names(final_path: Path, title: str, artist: str) -> None:
     """Filenames can't hold / \\ : * ? " < > | so they're swapped for "_" on disk. When the real
     title/artist differ from what the filename gives back only in punctuation, keep them in the
-    metadata file (flagged "auto" so the song doesn't count as user-edited)."""
+    metadata table (flagged "auto" so the song doesn't count as user-edited)."""
     title, artist = title.strip(), artist.strip()
     if not title:
         return
@@ -197,10 +254,7 @@ def remember_real_names(final_path: Path, title: str, artist: str) -> None:
         return
     if util.words(title) != util.words(on_disk[0]) or util.words(artist) != util.words(on_disk[1]):
         return
-    with lock():
-        meta = load_meta()
-        meta[final_path.name] = {"title": title, "artist": artist, "auto": True}
-        save_meta(meta)
+    set_meta_entry(final_path.name, {"title": title, "artist": artist, "auto": True})
 
 
 # ---------------- stats ----------------
@@ -323,23 +377,40 @@ def clear_history() -> None:
 
 
 # ---------------- likes ----------------
-# data/likes.json: [{"id": <track id>, "at": <unix time>}], oldest first.
+# `likes` table: track_id (PK) and the time it was liked. Returned to callers as the historical
+# [{"id": ..., "at": ...}] shape, oldest first.
 
 
 def load_likes() -> list:
-    return read_arr(paths().likes)
+    return [
+        {"id": row["track_id"], "at": row["at"]}
+        for row in db.connection().execute("SELECT track_id, at FROM likes ORDER BY at")
+    ]
 
 
 def set_liked(track_id: str, liked: bool) -> bool:
-    with lock():
-        likes = load_likes()
-        present = any(isinstance(e, dict) and e.get("id") == track_id for e in likes)
-        if liked and not present:
-            likes.append({"id": track_id, "at": store.now()})
-            save(paths().likes, likes)
-        elif not liked and present:
-            save(paths().likes, [e for e in likes if not (isinstance(e, dict) and e.get("id") == track_id)])
+    conn = db.connection()
+    with conn:
+        if liked:
+            conn.execute("INSERT OR IGNORE INTO likes(track_id, at) VALUES (?, ?)", (track_id, store.now()))
+        else:
+            conn.execute("DELETE FROM likes WHERE track_id = ?", (track_id,))
     return liked
+
+
+def clear_likes() -> None:
+    conn = db.connection()
+    with conn:
+        conn.execute("DELETE FROM likes")
+
+
+def forget_likes_for(track_ids) -> None:
+    ids = list(track_ids)
+    if not ids:
+        return
+    conn = db.connection()
+    with conn:
+        conn.executemany("DELETE FROM likes WHERE track_id = ?", [(t,) for t in ids])
 
 
 # ---------------- loudness ----------------
@@ -477,7 +548,24 @@ YT_KEY_RE = re.compile(r"(?:[?&]v=|youtu\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11
 
 
 def load_sources() -> dict:
-    return read_obj(paths().sources)
+    return {row["source_key"]: row["track_id"] for row in db.connection().execute("SELECT source_key, track_id FROM sources")}
+
+
+def save_sources(sources: dict) -> None:
+    """Replaces every stored source row with `sources`."""
+    conn = db.connection()
+    with conn:
+        conn.execute("DELETE FROM sources")
+        conn.executemany(
+            "INSERT OR REPLACE INTO sources(source_key, track_id) VALUES (?, ?)",
+            [(k, v) for k, v in sources.items() if isinstance(k, str) and isinstance(v, str)],
+        )
+
+
+def clear_sources() -> None:
+    conn = db.connection()
+    with conn:
+        conn.execute("DELETE FROM sources")
 
 
 def source_key(url: str):
@@ -495,19 +583,17 @@ def existing_for_source(key):
     """Path of the library file already downloaded from this source, if it still exists."""
     if not key:
         return None
-    with lock():
-        name = load_sources().get(key)
-    if not isinstance(name, str):
+    row = db.connection().execute("SELECT track_id FROM sources WHERE source_key = ?", (key,)).fetchone()
+    if row is None:
         return None
-    path = paths().library / name
+    path = paths().library / row["track_id"]
     return path if path.is_file() else None
 
 
 def record_source(key: str, filename: str) -> None:
-    with lock():
-        sources = load_sources()
-        sources[key] = filename
-        save(paths().sources, sources)
+    conn = db.connection()
+    with conn:
+        conn.execute("INSERT OR REPLACE INTO sources(source_key, track_id) VALUES (?, ?)", (key, filename))
 
 
 # ---------------- settings ----------------
@@ -624,29 +710,23 @@ def delete_tracks(track_ids: list) -> int:
         for playlist in playlists:
             playlist["track_ids"] = [t for t in track_ids_of(playlist) if t not in gone]
         save_playlists(playlists)
-        likes = load_likes()
-        kept_likes = [e for e in likes if not (isinstance(e, dict) and e.get("id") in gone)]
-        if len(kept_likes) != len(likes):
-            save(paths().likes, kept_likes)
         history = load_history()
         kept_history = [e for e in history if not (isinstance(e, dict) and e.get("id") in gone)]
         if len(kept_history) != len(history):
             _write_history(kept_history)
+    forget_likes_for(gone)
     conn = db.connection()
     with conn:
         placeholders = ",".join("?" * len(gone))
         values = tuple(gone)
-        conn.execute(f"DELETE FROM plays WHERE track_id IN ({placeholders})", values)
+        conn.execute(f"DELETE FROM plays     WHERE track_id IN ({placeholders})", values)
         conn.execute(f"DELETE FROM durations WHERE track_id IN ({placeholders})", values)
-        conn.execute(f"DELETE FROM loudness WHERE track_id IN ({placeholders})", values)
+        conn.execute(f"DELETE FROM loudness  WHERE track_id IN ({placeholders})", values)
+        conn.execute(f"DELETE FROM meta      WHERE track_id IN ({placeholders})", values)
     store.DATA_VERSION.bump()
+    store.META_VERSION.bump()
     for track_id in gone:
         _remove_if_file(lyrics.cache_path(track_id))
-    with lock():
-        meta = load_meta()
-        kept = {k: v for k, v in meta.items() if k not in gone}
-        if len(kept) != len(meta):
-            save_meta(kept)
     return deleted
 
 
@@ -656,26 +736,30 @@ def delete_tracks(track_ids: list) -> int:
 # stops a song with no match being looked up again).
 
 
+def _current_meta_entry(track_id: str) -> dict:
+    row = db.connection().execute(
+        "SELECT track_id, title, artist, album, auto, album_checked FROM meta WHERE track_id = ?",
+        (track_id,),
+    ).fetchone()
+    return _meta_row_to_entry(row) if row else {"auto": True}
+
+
 def remember_album(path: Path, album: str) -> None:
     album = (album or "").strip()
     if not album:
         return
     with lock():
-        meta = load_meta()
-        entry = meta.get(path.name) if isinstance(meta.get(path.name), dict) else {"auto": True}
+        entry = _current_meta_entry(path.name)
         entry["album"] = album
         entry["album_checked"] = True
-        meta[path.name] = entry
-        save_meta(meta)
+        set_meta_entry(path.name, entry)
 
 
 def _mark_album_checked(name: str) -> None:
     with lock():
-        meta = load_meta()
-        entry = meta.get(name) if isinstance(meta.get(name), dict) else {"auto": True}
+        entry = _current_meta_entry(name)
         entry["album_checked"] = True
-        meta[name] = entry
-        save_meta(meta)
+        set_meta_entry(name, entry)
 
 
 def clean_album(name: str) -> str:
