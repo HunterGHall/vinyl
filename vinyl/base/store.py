@@ -24,14 +24,7 @@ class Paths:
         self.covers = self.library / "covers"
         self.static_dir = base / "static"
         self.playlists = self.data / "playlists.json"
-        self.stats = self.data / "stats.json"
-        self.likes = self.data / "likes.json"
-        self.history = self.data / "history.jsonl"  # one JSON object per line, appended to on every play
         self.settings = self.data / "settings.json"
-        self.sources = self.data / "sources.json"
-        self.loudness = self.data / "loudness.json"
-        self.meta = self.data / "metadata.json"
-        self.durations = self.data / "durations.json"
         self.player_state = self.data / "player_state.json"
         self.playlist_covers = self.data / "playlist_covers"
         self.lyrics = self.data / "lyrics"
@@ -168,10 +161,6 @@ def write_json(path: Path, data, pretty: bool = True, backup: bool = True) -> No
         replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
-    if name == "metadata.json":
-        META_VERSION.bump()
-    if name in ("stats.json", "metadata.json", "loudness.json"):
-        DATA_VERSION.bump()
 
 
 def reformat_json_dir(directory: Path) -> int:

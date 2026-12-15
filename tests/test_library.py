@@ -41,12 +41,12 @@ class LibraryTests(unittest.TestCase):
         self.assertIsNotNone(library.safe_track_path("song.mp3"))
 
     def test_broken_json_falls_back_to_the_backup(self):
-        path = store.paths().likes
+        path = store.paths().data / "scratch.json"
         store.write_json(path, [1])
         store.write_json(path, [1, 2])
         path.write_text("{not json", encoding="utf-8")
         self.assertEqual(store.read_arr(path), [1])
-        self.assertTrue(path.with_name("likes.json.corrupt").exists())
+        self.assertTrue(path.with_name("scratch.json.corrupt").exists())
 
     def test_plays_are_counted_and_appended_to_history(self):
         self.assertEqual(library.record_play("a.mp3"), 1)
