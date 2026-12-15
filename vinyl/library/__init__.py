@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from ..base import store, util
+from ..base import db, store, util
 from ..base.store import lock, paths, read_arr, read_obj, save
 
 AUDIO_EXTS = ["mp3", "wav", "m4a", "flac", "ogg", "opus", "aac"]
@@ -90,31 +90,11 @@ def _ffprobe_duration(path: Path):
     return value
 
 
-# Song lengths are remembered in data/durations.json (name -> [mtime, seconds]) so a launch
-# doesn't re-run ffprobe (~0.15 s each) over the whole library.
-class _Durations:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.map = None
-        self.dirty = False
-
-    def loaded(self) -> dict:  # call with self.lock held
-        if self.map is None:
-            self.map = {
-                k: (v[0], v[1])
-                for k, v in read_obj(paths().durations).items()
-                if isinstance(v, list) and len(v) > 1 and _number(v[0]) is not None and _number(v[1]) is not None
-            }
-        return self.map
-
-
-_durations = _Durations()
-
-
+# Song lengths live in the `durations` table (track_id -> mtime, seconds) so a launch doesn't
+# re-run ffprobe (~0.15 s each) over the whole library.
 def _cached_duration(name: str, m: float):
-    with _durations.lock:
-        hit = _durations.loaded().get(name)
-    return hit[1] if hit and abs(hit[0] - m) < 1e-3 else None
+    row = db.connection().execute("SELECT mtime, seconds FROM durations WHERE track_id = ?", (name,)).fetchone()
+    return row["seconds"] if row and abs(row["mtime"] - m) < 1e-3 else None
 
 
 def track_duration(path: Path) -> float:
@@ -128,9 +108,12 @@ def track_duration(path: Path) -> float:
     d = _ffprobe_duration(path)
     if d is None:
         return 0.0  # failures aren't remembered
-    with _durations.lock:
-        _durations.loaded()[path.name] = (m, d)
-        _durations.dirty = True
+    conn = db.connection()
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO durations(track_id, mtime, seconds) VALUES (?, ?, ?)",
+            (path.name, m, d),
+        )
     return d
 
 
@@ -141,19 +124,6 @@ def warm_durations(tracks: list) -> None:
         return
     with ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
         list(pool.map(track_duration, missing))
-    flush_durations()
-
-
-def flush_durations() -> None:
-    with _durations.lock:
-        if not _durations.dirty:
-            return
-        _durations.dirty = False
-        snapshot = {k: [m, s] for k, (m, s) in _durations.loaded().items()}
-    try:
-        store.write_json(paths().durations, snapshot, pretty=False, backup=False)
-    except OSError:
-        pass
 
 
 def _spawn(target, *args) -> None:
@@ -169,13 +139,7 @@ def start_background_tasks() -> None:
         time.sleep(8)
         backfill_albums_async()
 
-    def flusher():
-        while True:
-            time.sleep(3)
-            flush_durations()
-
     _spawn(later)
-    _spawn(flusher)
 
 
 def start_services() -> None:
@@ -243,11 +207,25 @@ def remember_real_names(final_path: Path, title: str, artist: str) -> None:
 
 
 def load_stats() -> dict:
-    return read_obj(paths().stats)
+    """{track_id: play_count} across every song that has been played."""
+    return {row["track_id"]: row["count"] for row in db.connection().execute("SELECT track_id, count FROM plays")}
 
 
-def save_stats(stats: dict) -> None:
-    save(paths().stats, stats)
+def clear_stats() -> None:
+    conn = db.connection()
+    with conn:
+        conn.execute("DELETE FROM plays")
+    store.DATA_VERSION.bump()
+
+
+def set_play_count(track_id: str, count: int) -> None:
+    conn = db.connection()
+    with conn:
+        if count:
+            conn.execute("INSERT OR REPLACE INTO plays(track_id, count) VALUES (?, ?)", (track_id, int(count)))
+        else:
+            conn.execute("DELETE FROM plays WHERE track_id = ?", (track_id,))
+    store.DATA_VERSION.bump()
 
 
 def plays_of(stats: dict, name: str) -> int:
@@ -255,15 +233,19 @@ def plays_of(stats: dict, name: str) -> int:
 
 
 def record_play(track_id: str) -> int:
-    with lock():
-        stats = load_stats()
-        n = plays_of(stats, track_id) + 1
-        stats[track_id] = n
-        save_stats(stats)
-        # Timestamped listening history (newest last, capped) feeds "recently played" and the
-        # recommendations. It is only ever appended to: one short line per play.
-        _append_history(track_id)
-    return n
+    conn = db.connection()
+    with conn:
+        conn.execute(
+            "INSERT INTO plays(track_id, count) VALUES (?, 1)"
+            " ON CONFLICT(track_id) DO UPDATE SET count = count + 1",
+            (track_id,),
+        )
+        row = conn.execute("SELECT count FROM plays WHERE track_id = ?", (track_id,)).fetchone()
+    store.DATA_VERSION.bump()
+    # Timestamped listening history (newest last, capped) feeds "recently played" and the
+    # recommendations. It is only ever appended to: one short line per play.
+    _append_history(track_id)
+    return int(row["count"])
 
 
 # ---------------- listening history ----------------
@@ -362,9 +344,7 @@ def set_liked(track_id: str, liked: bool) -> bool:
 
 # ---------------- loudness ----------------
 
-# _LOUDNESS_LOCK guards reading and writing loudness.json and is only held for that moment;
 # _MEASURE_LOCK keeps ffmpeg to one measurement at a time.
-_LOUDNESS_LOCK = threading.Lock()
 _MEASURE_LOCK = threading.Lock()
 _scan_running = threading.Lock()
 LUFS_RE = re.compile(r"I:\s+(-?\d+(?:\.\d+)?)\s+LUFS")
@@ -372,7 +352,18 @@ PEAK_RE = re.compile(r"Peak:\s+(-?\d+(?:\.\d+)?)\s+dBFS")
 
 
 def load_loudness() -> dict:
-    return read_obj(paths().loudness)
+    """{track_id: {"mtime": ..., "lufs": ..., "peak": ...}} for every measured track."""
+    return {
+        row["track_id"]: {"mtime": row["mtime"], "lufs": row["lufs"], "peak": row["peak"]}
+        for row in db.connection().execute("SELECT track_id, mtime, lufs, peak FROM loudness")
+    }
+
+
+def clear_loudness() -> None:
+    conn = db.connection()
+    with conn:
+        conn.execute("DELETE FROM loudness")
+    store.DATA_VERSION.bump()
 
 
 def _measure_loudness(path: Path):
@@ -404,29 +395,42 @@ def cached_gain_db(path: Path, loudness: dict):
     return _gain_db_from(lufs, peak)
 
 
+def _cached_gain_for(path: Path):
+    m = mtime(path)
+    if m is None:
+        return None
+    row = db.connection().execute(
+        "SELECT mtime, lufs, peak FROM loudness WHERE track_id = ?", (path.name,)
+    ).fetchone()
+    if row is None or abs(row["mtime"] - m) >= 1e-3:
+        return None
+    return _gain_db_from(row["lufs"], row["peak"])
+
+
 def ensure_loudness(path: Path):
     """Measures (if not cached) and returns the gain in dB, or None."""
-
-    def cached():
-        with _LOUDNESS_LOCK:
-            return cached_gain_db(path, load_loudness())
-
-    gain = cached()
+    gain = _cached_gain_for(path)
     if gain is not None:
         return gain
     with _MEASURE_LOCK:
-        gain = cached()
+        gain = _cached_gain_for(path)
         if gain is not None:
             return gain  # measured by someone else while this waited its turn
-        measured = _measure_loudness(path)  # the slow part, with loudness.json free for others
+        measured = _measure_loudness(path)
         if measured is None:
             return None
-        with _LOUDNESS_LOCK:
-            if not path.is_file():
-                return None  # deleted while it was being measured: don't write it back
-            loudness = load_loudness()
-            loudness[path.name] = {"mtime": mtime(path), "lufs": measured[0], "peak": measured[1]}
-            save(paths().loudness, loudness)
+        if not path.is_file():
+            return None  # deleted while it was being measured: don't write it back
+        current = mtime(path)
+        if current is None:
+            return None
+        conn = db.connection()
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO loudness(track_id, mtime, lufs, peak) VALUES (?, ?, ?, ?)",
+                (path.name, current, measured[0], measured[1]),
+            )
+        store.DATA_VERSION.bump()
         return _gain_db_from(*measured)
 
 
@@ -620,11 +624,6 @@ def delete_tracks(track_ids: list) -> int:
         for playlist in playlists:
             playlist["track_ids"] = [t for t in track_ids_of(playlist) if t not in gone]
         save_playlists(playlists)
-        for load, write in ((load_stats, save_stats), (load_meta, save_meta)):
-            data = load()
-            kept = {k: v for k, v in data.items() if k not in gone}
-            if len(kept) != len(data):
-                write(kept)
         likes = load_likes()
         kept_likes = [e for e in likes if not (isinstance(e, dict) and e.get("id") in gone)]
         if len(kept_likes) != len(likes):
@@ -633,13 +632,21 @@ def delete_tracks(track_ids: list) -> int:
         kept_history = [e for e in history if not (isinstance(e, dict) and e.get("id") in gone)]
         if len(kept_history) != len(history):
             _write_history(kept_history)
+    conn = db.connection()
+    with conn:
+        placeholders = ",".join("?" * len(gone))
+        values = tuple(gone)
+        conn.execute(f"DELETE FROM plays WHERE track_id IN ({placeholders})", values)
+        conn.execute(f"DELETE FROM durations WHERE track_id IN ({placeholders})", values)
+        conn.execute(f"DELETE FROM loudness WHERE track_id IN ({placeholders})", values)
+    store.DATA_VERSION.bump()
     for track_id in gone:
         _remove_if_file(lyrics.cache_path(track_id))
-    with _LOUDNESS_LOCK:
-        loudness = load_loudness()
-        kept = {k: v for k, v in loudness.items() if k not in gone}
-        if len(kept) != len(loudness):
-            save(paths().loudness, kept)
+    with lock():
+        meta = load_meta()
+        kept = {k: v for k, v in meta.items() if k not in gone}
+        if len(kept) != len(meta):
+            save_meta(kept)
     return deleted
 
 

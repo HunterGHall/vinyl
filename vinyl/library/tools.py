@@ -143,6 +143,7 @@ def merge_duplicates(groups: list):
 
     with lock():
         playlists, stats, sources = library.load_playlists(), library.load_stats(), library.load_sources()
+        merged_plays = {}
         for group in (g for g in groups if isinstance(g, dict)):
             keep = group.get("keep")
             if not isinstance(keep, str) or not exists(keep):
@@ -158,11 +159,12 @@ def merge_duplicates(groups: list):
                     playlist["track_ids"] = list(dict.fromkeys(keep if t in gone else t for t in ids))
             total = library.plays_of(stats, keep) + sum(library.plays_of(stats, t) for t in drop)
             if total:
-                stats[keep] = total
+                merged_plays[keep] = total
             sources = {k: (keep if v in gone else v) for k, v in sources.items()}
             removed.extend(drop)
         library.save_playlists(playlists)
-        library.save_stats(stats)
+        for track_id, count in merged_plays.items():
+            library.set_play_count(track_id, count)
         save(paths().sources, sources)
     deleted = library.delete_tracks(removed) if removed else 0
     return len(removed), deleted

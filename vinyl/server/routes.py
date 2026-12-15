@@ -266,12 +266,12 @@ def delete_all_tracks() -> Response:
         for playlist in playlists:
             playlist["track_ids"] = []
         library.save_playlists(playlists)
-        library.save_stats({})
         library.save(paths().likes, [])
         library.clear_history()
         library.save(paths().sources, {})
-        library.save(paths().loudness, {})
         library.save_meta({})
+    library.clear_stats()
+    library.clear_loudness()
     shutil.rmtree(paths().lyrics, ignore_errors=True)
     library.invalidate_library_cache()
     return ok({"deleted": deleted})
@@ -578,7 +578,7 @@ def route(req: Request) -> Response:
             with lock():
                 library.save(p.likes, [])
                 library.clear_history()
-                library.save_stats({})
+                library.clear_stats()
             return empty()
 
         # ---- lyrics ----
