@@ -157,6 +157,10 @@ class AiSyncTests(unittest.TestCase):
     def test_a_song_that_mostly_disagrees_is_left_alone(self):
         self.assertIsNone(aisync.merge(self.LINES, [3.0, 50.0, None, 61.0, 99.0], [0.9] * 5))
 
+    def test_a_tool_windows_will_not_follow_is_passed_over(self):
+        with mock.patch.object(Path, "is_file", side_effect=OSError(448, "untrusted mount point")):
+            self.assertFalse(deps._has_tool(Path("anywhere")))
+
     def test_untimed_lyrics_need_confidence(self):
         lines = [{"t": None, "text": "one"}, {"t": None, "text": ""}, {"t": None, "text": "two"}]
         self.assertEqual([x["t"] for x in aisync.merge(lines, [5.0, None, 9.0], [0.4, None, 0.4])], [5.0, 5.0, 9.0])

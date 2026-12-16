@@ -53,13 +53,27 @@ def _worker_script() -> Path:
 def _env(offline: bool) -> dict:
     """Models are kept inside the add-on folder, so deleting it removes everything."""
     env = {**os.environ, "HF_HOME": str(_home() / "models"), "TORCH_HOME": str(_home() / "models"),
-           "PYTHONIOENCODING": "utf-8", "HF_HUB_DISABLE_SYMLINKS_WARNING": "1"}
+           "PYTHONIOENCODING": "utf-8", "HF_HUB_DISABLE_SYMLINKS": "1", "HF_HUB_DISABLE_SYMLINKS_WARNING": "1"}
     if offline:
         env["HF_HUB_OFFLINE"] = "1"
     return env
 
 
 _QUIET = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+
+
+def _replace_links() -> None:
+    """Turns symlinks among the models into the real files. Windows can refuse to follow them
+    (see deps._is_file), and earlier setups saved the models that way."""
+    for folder, _, names in os.walk(_home() / "models"):
+        for name in names:
+            link = Path(folder) / name
+            try:
+                if link.is_symlink():
+                    target = os.readlink(link).removeprefix("\\\\?\\")
+                    os.replace(os.path.normpath(os.path.join(folder, target)), link)
+            except OSError as e:
+                store.warn(f"AI sync couldn't unpack {name}: {e}")
 
 
 def installed() -> bool:
@@ -305,6 +319,7 @@ def _work() -> None:
 
 
 def _start_worker() -> subprocess.Popen:
+    _replace_links()
     with open(_home() / "worker.log", "w", encoding="utf-8") as log:
         return subprocess.Popen(
             [str(_python()), str(_worker_script()), str(deps.find("ffmpeg"))],

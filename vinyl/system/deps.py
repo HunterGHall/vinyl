@@ -15,8 +15,17 @@ def _exe(directory: Path, name: str) -> Path:
     return directory / (f"{name}.exe" if os.name == "nt" else name)
 
 
+def _is_file(path: Path) -> bool:
+    """is_file, but False rather than an error for a path Windows won't follow: after an update
+    the app can run under a guard that refuses winget's symlinks (WinError 448)."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def _has_tool(directory: Path) -> bool:
-    return any(_exe(directory, t).is_file() for t in TOOLS)
+    return any(_is_file(_exe(directory, t)) for t in TOOLS)
 
 
 def _scan(directory: Path, depth: int, out: list) -> None:
@@ -81,11 +90,8 @@ def find(name: str):
     on_path = [Path(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     for directory in on_path + extra_dirs():
         candidate = _exe(directory, name)
-        try:
-            if candidate.is_file():
-                return candidate
-        except OSError:
-            continue
+        if _is_file(candidate):
+            return candidate
     return None
 
 
