@@ -8,6 +8,7 @@ processed in the background by aisync_worker.py, and the timing is kept beside t
 import hashlib
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -17,7 +18,7 @@ from collections import deque
 from pathlib import Path
 
 from .. import library
-from ..base import store
+from ..base import store, util
 from ..base.store import lock, paths
 from ..system import deps
 from . import lyrics
@@ -230,14 +231,171 @@ def _cached(path: Path):
     return entry if isinstance(entry, dict) and isinstance(entry.get("result"), dict) else None
 
 
+# ---------------- songs with no lyrics ----------------
+
+EDIT_RE = re.compile(r"(?i)\b(?:slowed(?:\s+down)?|sped[\s-]*up|speed[\s-]*up|nightcore|daycore|reverb(?:ed)?)\b")
+MIN_SPEED, MAX_SPEED = 0.6, 1.7  # file length over the original's
+HEARD_OVERLAP = 0.4  # share of the words heard that a song found by ear must contain
+MAX_CANDIDATES = 3
+
+
+def original_names(title: str, artist: str) -> list:
+    """(title, artist) guesses for the song an upload really is, best first."""
+    def plain(text: str) -> str:
+        return " ".join(EDIT_RE.sub(" ", lyrics.clean_title(text)).split()).strip(" -+&,|_")
+
+    name, first = plain(title), lyrics.first_artist(artist)
+    guesses = [(name, first)]
+    if " - " in name:  # "Artist - Title" filed under the uploader, or the other way round
+        left, _, right = name.partition(" - ")
+        guesses = [(right.strip(), lyrics.first_artist(left)), (left.strip(), lyrics.first_artist(right)), *guesses]
+    guesses += [(t, "") for t, _ in guesses]  # any artist: the audio decides
+    if " x " in name.lower():  # a mashup: try each half
+        guesses += [(part.strip(), "") for part in re.split(r"(?i)\s+x\s+", name)]
+    return [g for g in dict.fromkeys(guesses) if g[0]]
+
+
+def phrases_heard(heard: list) -> list:
+    """Short phrases worth trying as a song title: a hook is usually sung over and over."""
+    counts: dict = {}
+    for line in heard:
+        for part in re.split(r"[,.!?;()]+", line.lower()):
+            words = part.split()
+            for size in (2, 3, 4):
+                for i in range(len(words) - size + 1):
+                    phrase = " ".join(words[i:i + size])
+                    counts[phrase] = counts.get(phrase, 0) + 1
+    repeated = [p for p in counts if counts[p] > 1]
+    return sorted(repeated, key=lambda p: (-counts[p], -len(p)))[:6]
+
+
+def overlap(heard: list, words: str) -> float:
+    """How much of what was heard is in these lyrics (short words say nothing)."""
+    said = {w for w in re.findall(r"[a-z']{4,}", " ".join(heard).lower())}
+    sung = set(re.findall(r"[a-z']{4,}", words.lower()))
+    return len(said & sung) / len(said) if len(said) >= 8 else 0.0
+
+
+def _timed_for(path: Path, entry: dict):
+    """A LRCLIB entry's lines, stretched to this file, as (lines, speed)."""
+    length, original = library.track_duration(path), lyrics._duration(entry)
+    speed = 1.0
+    if EDIT_RE.search(path.stem) and length > 0 and original > 0:
+        if MIN_SPEED <= length / original <= MAX_SPEED:
+            speed = length / original
+    if entry.get("syncedLyrics"):
+        lines = [{"t": line["t"] * speed, "text": line["text"]} for line in lyrics.parse_lrc(entry["syncedLyrics"])]
+    else:
+        lines = [{"t": None, "text": s.strip()} for s in (entry.get("plainLyrics") or "").splitlines() if s.strip()]
+    return lines, speed
+
+
+def speed_of(path: Path, result: dict) -> float:
+    """How much longer a slowed (or shorter a sped-up) file is than the song its lyrics are for."""
+    original = (result.get("match") or {}).get("duration")
+    length = library.track_duration(path)
+    if not EDIT_RE.search(path.stem) or not original or length <= 0:
+        return 1.0
+    ratio = length / original
+    return ratio if MIN_SPEED <= ratio <= MAX_SPEED and abs(ratio - 1) > 0.03 else 1.0
+
+
+def candidates_by_name(path: Path) -> list:
+    """LRCLIB entries under the names this file might really go by, whatever their length, as
+    (entry, whether the artist matched too)."""
+    out: list = []
+    for name, who in original_names(*library.name_fields(path, library.load_meta())):
+        query = {"track_name": name, **({"artist_name": who} if who else {})}
+        found = lyrics.pick(lyrics._search(query), [name], [who], 0)
+        if found and found[0] not in [e for e, _ in out]:
+            out.append((found[0], bool(who)))
+        if len(out) >= MAX_CANDIDATES:
+            break
+    return out
+
+
+def candidates_by_ear(path: Path, heard: list) -> list:
+    """Entries found from what the model heard: the likely titles are searched, and only songs
+    containing what was sung are kept, best first."""
+    guesses = [t for t, _ in original_names(*library.name_fields(path, library.load_meta()))]
+    scored: dict = {}
+    for query in dict.fromkeys(guesses[:2] + phrases_heard(heard)):
+        for entry in lyrics._search({"q": query}):
+            words = entry.get("plainLyrics") or entry.get("syncedLyrics") if isinstance(entry, dict) else None
+            if words:
+                score = overlap(heard, words)
+                key = (entry.get("trackName"), entry.get("artistName"))
+                if score >= HEARD_OVERLAP and score > scored.get(key, (0.0, None))[0]:
+                    scored[key] = (score, entry)
+    return [e for _, e in sorted(scored.values(), key=lambda x: -x[0])][:MAX_CANDIDATES]
+
+
+def _find_lyrics(path: Path, ask) -> None:
+    """Looks for the song's real lyrics under other names, and keeps the first the audio agrees
+    with. Nothing is ever written by the model."""
+    def fits(entries: list) -> bool:
+        for entry in entries:
+            lines, speed = _timed_for(path, entry)
+            if not lines:
+                continue
+            reply = ask({"path": str(path), "lines": [line["text"] for line in lines], "speed": speed})
+            if "error" in reply:
+                raise RuntimeError(reply["error"])
+            synced = merge(lines, reply["starts"], reply["conf"])
+            if synced:
+                _save_found(path, synced, "ai-found")
+                return True
+        return False
+
+    named = candidates_by_name(path)
+    if fits([entry for entry, _ in named]):
+        return
+    # Right title and artist, but the audio couldn't confirm the timing (hazy vocals, often):
+    # the original's timing stretched to this file still beats having nothing.
+    for entry, artist_matched in named:
+        if artist_matched and entry.get("syncedLyrics"):
+            lines, _ = _timed_for(path, entry)
+            if lines:
+                _save_found(path, [{"t": round(line["t"], 2), "text": line["text"]} for line in lines], "ai-estimated")
+                return
+    speed = 1.0
+    if re.search(r"(?i)slowed|daycore", path.stem):
+        speed = 0.85  # the usual slowing, undone so the model hears it better
+    elif re.search(r"(?i)sped|speed|nightcore", path.stem):
+        speed = 1.2
+    reply = ask({"path": str(path), "transcribe": True, "speed": 1 / speed if speed != 1.0 else 1.0})
+    if "error" in reply:
+        raise RuntimeError(reply["error"])
+    if not fits(candidates_by_ear(path, reply["heard"])):
+        _save_found(path, None, "")
+
+
+def _save_found(path: Path, synced, source: str) -> None:
+    with lock():
+        entry = _cached(path)
+        if entry is None or entry["result"].get("status") != "none":
+            return
+        if synced:
+            entry["result"] = {"status": "found", "synced": synced, "timing": "exact", "source": source,
+                               "plain": "\n".join(line["text"] for line in synced)}
+            entry["ai"] = {"sig": _signature(path, synced), "synced": synced}
+        else:
+            entry["searched"] = VERSION  # don't offer it again
+        store.write_json(lyrics.cache_path(path.name), entry, pretty=True, backup=False)
+
+
 def apply(path: Path, result: dict) -> dict:
     """The lyrics result with AI timing in place of LRCLIB's, where the song has been synced.
     `ai` tells the page what to offer; it is absent when AI sync is off or there are no words."""
     lines = _lines(result)
-    if not lines or not enabled():
+    missing = result.get("status") == "none"
+    if not (lines or missing) or not enabled():
         return result
-    ai = (_cached(path) or {}).get("ai")
-    if isinstance(ai, dict) and ai.get("sig") == _signature(path, lines):
+    entry = _cached(path) or {}
+    if missing and entry.get("searched") == VERSION:
+        return {**result, "ai": "nothing"}
+    ai = entry.get("ai")
+    if lines and isinstance(ai, dict) and ai.get("sig") == _signature(path, lines):
         if not ai.get("synced"):
             return {**result, "ai": "kept"}
         return {**result, "synced": ai["synced"], "offset": 0, "ai": "used"}
@@ -287,20 +445,32 @@ def _work() -> None:
                     return
             path = library.safe_track_path(_current)
             entry = _cached(path) if path and path.is_file() else None
-            lines = _lines(entry["result"]) if entry else []
-            if not lines:
+            if entry is None:
                 continue
-            if worker is None or worker.poll() is not None:
-                worker = _start_worker()
-            job = {"path": str(path), "lines": [line["text"] for line in lines]}
-            worker.stdin.write(json.dumps(job) + "\n")
-            worker.stdin.flush()
-            reply = json.loads(worker.stdout.readline())  # an empty line means it died
-            if "error" in reply:
-                store.warn(f"AI sync failed for {path.name}: {reply['error']}")
+
+            def ask(job: dict) -> dict:
+                nonlocal worker
+                if worker is None or worker.poll() is not None:
+                    worker = _start_worker()
+                worker.stdin.write(json.dumps(job) + "\n")
+                worker.stdin.flush()
+                return json.loads(worker.stdout.readline())  # an empty line means it died
+
+            try:
+                lines = _lines(entry["result"])
+                if lines:
+                    speed = speed_of(path, entry["result"])
+                    reply = ask({"path": str(path), "lines": [line["text"] for line in lines], "speed": speed})
+                    if "error" in reply:
+                        raise RuntimeError(reply["error"])
+                    _save(path, lines, reply, speed)
+                elif entry["result"].get("status") == "none":
+                    _find_lyrics(path, ask)
+            except (RuntimeError, util.HttpError, OSError) as e:  # this song only
+                if worker is not None and worker.poll() is not None:
+                    raise
+                store.warn(f"AI sync failed for {path.name}: {e}")
                 _failed.add(path.name)
-            else:
-                _save(path, lines, reply)
     except Exception as e:
         store.warn(f"AI sync stopped: {type(e).__name__}: {e}")
         with _queue_lock:
@@ -323,14 +493,16 @@ def _start_worker() -> subprocess.Popen:
     with open(_home() / "worker.log", "w", encoding="utf-8") as log:
         return subprocess.Popen(
             [str(_python()), str(_worker_script()), str(deps.find("ffmpeg"))],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=_env(True),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=_env(False),  # the speech model is fetched the first time it's needed
+
             text=True, encoding="utf-8", creationflags=_QUIET,
         )
 
 
-def _save(path: Path, lines: list, reply: dict) -> None:
+def _save(path: Path, lines: list, reply: dict, speed: float = 1.0) -> None:
     """Keeps the outcome, including "no good" (so the song isn't tried again every start)."""
-    synced = merge(lines, reply["starts"], reply["conf"])
+    stretched = [{**line, "t": None if line["t"] is None else line["t"] * speed} for line in lines]
+    synced = merge(stretched, reply["starts"], reply["conf"])
     with lock():
         entry = _cached(path)
         if entry is None or _lines(entry["result"]) != lines:

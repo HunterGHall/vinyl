@@ -578,7 +578,7 @@ async function loadLyrics(t, refresh = false) {
   }
   if (lyricFor !== t.id) return;
   if (res.ai === 'pending') awaitAiTiming(t);
-  showAiButton(res.ai);
+  showAiButton(res);
   const box = $('#lyr'); if (!box) return;
   if (res.status !== 'found') {
     const msg = { none: 'No lyrics found for this song.', instrumental: 'Instrumental.', disabled: 'Lyrics are turned off.', error: "Couldn't reach the lyrics service." }[res.status] || 'No lyrics.';
@@ -595,16 +595,21 @@ async function loadLyrics(t, refresh = false) {
   }
 }
 /* AI sync is asked for one song at a time; the button says where this one stands. */
-function showAiButton(state) {
+function showAiButton(res) {
   const b = $('#ai-btn'); if (!b) return;
+  const state = res.ai, missing = res.status === 'none';
   b.hidden = !state;
-  b.disabled = !['ready', 'failed'].includes(state);
-  b.textContent = { ready: 'AI sync', pending: 'Syncing…', used: 'AI synced', kept: 'AI kept original', failed: 'AI failed, retry' }[state] || '';
+  b.disabled = !['ready', 'failed'].includes(state) || res.source === 'ai-estimated';
+  const labels = missing
+    ? { ready: 'Find with AI', pending: 'Listening…', nothing: 'AI found nothing', failed: 'AI failed, retry' }
+    : { ready: 'AI sync', pending: 'Syncing…', used: 'AI synced', kept: 'AI kept original', failed: 'AI failed, retry' };
+  b.textContent = res.source === 'ai-found' ? 'Found by AI' : res.source === 'ai-estimated' ? 'Found, timing estimated' : labels[state] || '';
 }
 async function aiSync(t) {
-  showAiButton('pending');
+  const before = lyricCache.get(t.id) || {};
+  showAiButton({ ...before, ai: 'pending' });
   try { await api(`/api/tracks/${enc(t.id)}/aisync`, { method: 'POST' }); }
-  catch (e) { toast(e.message); showAiButton('ready'); return; }
+  catch (e) { toast(e.message); showAiButton({ ...before, ai: 'ready' }); return; }
   if (lyricFor === t.id) awaitAiTiming(t);
 }
 
@@ -1125,7 +1130,7 @@ async function refreshAiSync() {
   let d;
   try { d = await api('/api/aisync'); } catch { return; }
   const row = $('#ai-row'); if (!row) return;
-  const about = 'Adds an AI sync button to Now Playing that times a song’s lyrics on your graphics card. English lyrics only.';
+  const about = 'Adds a button to Now Playing that times a song’s lyrics, or looks for missing ones, on your graphics card. Best with English.';
   const note = d.installing ? `Setting up: ${d.step}… You can keep listening.`
     : d.error ? d.error
     : !d.installed ? `${about} Optional download, several GB if PyTorch isn't installed yet.${d.reason ? ' ' + d.reason : ''}`

@@ -161,6 +161,18 @@ class AiSyncTests(unittest.TestCase):
         with mock.patch.object(Path, "is_file", side_effect=OSError(448, "untrusted mount point")):
             self.assertFalse(deps._has_tool(Path("anywhere")))
 
+    def test_edit_words_are_dropped_to_find_the_original(self):
+        self.assertEqual(aisync.original_names("Titanium (Slowed)", "TRUE CHAD")[0], ("Titanium", "TRUE CHAD"))
+        self.assertEqual(aisync.original_names("pastel ghost - iris (slowed + reverb)", "sloowee")[0], ("iris", "pastel ghost"))
+        self.assertEqual(aisync.original_names("Song sped up", "A")[0], ("Song", "A"))
+        self.assertIn(("Please Me", ""), aisync.original_names("Titanium x Please Me (Slowed)", "A"))
+
+    def test_a_song_found_by_ear_must_contain_what_was_sung(self):
+        heard = ["shoot me down but I won't fall", "I am titanium", "shoot me down but I won't fall", "nothing to lose, fire away"]
+        self.assertGreater(aisync.overlap(heard, "You shoot me down but I won't fall, I am titanium, nothing to lose, fire away"), 0.9)
+        self.assertLess(aisync.overlap(heard, "completely different words about another evening entirely"), 0.2)
+        self.assertIn("me down but i", aisync.phrases_heard(heard))
+
     def test_untimed_lyrics_need_confidence(self):
         lines = [{"t": None, "text": "one"}, {"t": None, "text": ""}, {"t": None, "text": "two"}]
         self.assertEqual([x["t"] for x in aisync.merge(lines, [5.0, None, 9.0], [0.4, None, 0.4])], [5.0, 5.0, 9.0])

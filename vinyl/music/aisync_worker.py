@@ -4,6 +4,9 @@ itself never imports PyTorch.
 `--setup` downloads the models and checks the GPU. Otherwise it reads one JSON job per line on
 stdin ({"path": ..., "lines": [...]}) and answers each with one JSON line on stdout: when each
 line is sung ({"starts": [...], "conf": [...]}, null where a line has no words) or {"error": ...}.
+"speed" is how much longer the file is than the original song (a slowed edit). A job with
+"transcribe" and no lines says what it hears ({"heard": [...]}), used only to search for the
+real lyrics.
 """
 
 import json
@@ -17,6 +20,8 @@ REPO = "facebook/wav2vec2-base-960h"  # English, Apache 2.0
 RATE = 16000
 HOP = 320  # audio samples per model frame
 MAX_SECONDS = 15 * 60
+SPEECH = "openai/whisper-small"  # listens, to help find a song filed under another name
+QUIET = 0.01  # loudness under which the "singing" is silence, where the model invents words
 
 
 def words_of(line: str) -> list:
@@ -93,13 +98,14 @@ class Models:
         if not torch.cuda.is_available():
             raise RuntimeError("AI sync needs an NVIDIA graphics card that PyTorch can use.")
         self.torch = torch
+        self.writer = None
         self.separator = get_model("htdemucs").eval()
         self.aligner = Wav2Vec2ForCTC.from_pretrained(REPO).eval().to("cuda")
         with open(hf_hub_download(REPO, "vocab.json"), encoding="utf-8") as f:
             self.vocab = json.load(f)
 
-    def vocals(self, path: str, ffmpeg: str):
-        """The song's singing alone, as 16 kHz mono."""
+    def vocals(self, path: str, ffmpeg: str, speed: float = 1.0):
+        """The song's singing alone, as 16 kHz mono, played `speed` times faster."""
         torch = self.torch
         from demucs.apply import apply_model
         from torchaudio.functional import resample
@@ -117,7 +123,23 @@ class Models:
             stems = apply_model(self.separator, ((wav - mean) / std)[None], device="cuda",
                                 split=True, overlap=0.1, shifts=0)[0]
         voice = stems[self.separator.sources.index("vocals")].mean(0).cpu() * std
-        return resample(voice, 44100, RATE).numpy()
+        # labelling a lower rate as 16 kHz speeds it back up, pitch and all
+        return resample(voice, 44100, round(RATE / speed / 100) * 100).numpy()
+
+    def transcribe(self, audio) -> list:
+        """The words as the model hears them, one entry per phrase."""
+        if self.writer is None:
+            from transformers import pipeline
+
+            self.writer = pipeline("automatic-speech-recognition", model=SPEECH, device="cuda")
+        heard = self.writer({"raw": audio, "sampling_rate": RATE}, chunk_length_s=30,
+                            return_timestamps=True, generate_kwargs={"task": "transcribe"})
+        lines: list = []
+        for chunk in heard.get("chunks", []):
+            text = " ".join(chunk["text"].split())
+            if text and lines[-3:] != [text] * 3:  # not the model stuck on one phrase
+                lines.append(text)
+        return lines
 
     def emissions(self, audio):
         """Letter probabilities, in 20 s windows with 2 s of context either side."""
@@ -151,10 +173,16 @@ def main() -> None:
         try:
             job = json.loads(line)
             models = models or Models()
-            lp = models.emissions(models.vocals(job["path"], ffmpeg))
-            starts, conf = viterbi(lp, job["lines"], models.vocab)
-            seconds = [None if f is None else round(f * HOP / RATE, 2) for f in starts]
-            reply = {"starts": seconds, "conf": conf}
+            if job.get("transcribe"):
+                audio = models.vocals(job["path"], ffmpeg, job.get("speed", 1.0))
+                reply = {"heard": models.transcribe(audio)}
+            else:
+                speed = job.get("speed", 1.0)
+                speed = RATE / (round(RATE / speed / 100) * 100)  # what `vocals` really does
+                lp = models.emissions(models.vocals(job["path"], ffmpeg, speed))
+                starts, conf = viterbi(lp, job["lines"], models.vocab)
+                seconds = [None if f is None else round(f * HOP / RATE * speed, 2) for f in starts]
+                reply = {"starts": seconds, "conf": conf}
         except Exception as e:  # one bad song must not stop the rest
             reply = {"error": f"{type(e).__name__}: {e}"}
         out.write(json.dumps(reply) + "\n")
