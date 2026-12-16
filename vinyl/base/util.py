@@ -66,6 +66,9 @@ def _env() -> dict:
     if extra:
         current = env.get("PATH", "").split(os.pathsep)
         env["PATH"] = os.pathsep.join(current + [d for d in extra if d not in current])
+    deno = deps.find("deno")
+    if deno:  # first, so yt-dlp doesn't pick a winget symlink Windows may refuse to follow
+        env["PATH"] = str(deno.parent) + os.pathsep + env.get("PATH", "")
     return env
 
 

@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-TOOLS = ("yt-dlp", "ffmpeg", "ffprobe")
+TOOLS = ("yt-dlp", "ffmpeg", "ffprobe", "deno")  # yt-dlp needs deno for YouTube
 
 
 def _exe(directory: Path, name: str) -> Path:
@@ -53,7 +53,7 @@ def _compute_dirs() -> list:
         try:
             for package in (local / "Microsoft" / "WinGet" / "Packages").iterdir():
                 name = package.name.lower()
-                if any(t in name for t in ("ffmpeg", "yt-dlp", "yt.dlp")):
+                if any(t in name for t in ("ffmpeg", "yt-dlp", "yt.dlp", "deno")):
                     _scan(package, 4, out)
         except OSError:
             pass
