@@ -889,13 +889,14 @@ function sourceIds(key) {
     case 'artist': return (taste().byArtist.get(arg) || []).slice().sort((a, b) => (b.plays || 0) - (a.plays || 0) || a.title.localeCompare(b.title)).map(t => t.id);
     case 'album': return (albums().find(a => a.key === arg)?.tracks || []).slice().sort((x, y) => x.title.localeCompare(y.title)).map(t => t.id);
     case 'track': return [arg];
-    case 'all': return S.tracks.map(t => t.id);
+    case 'all': return librarySorted();
     default: return [];
   }
 }
 function sourceLabel(key) {
   const [kind, ...rest] = key.split(':'), arg = rest.join(':');
   if (kind === 'liked') return 'Liked Songs';
+  if (kind === 'all') return 'Your songs';
   if (kind === 'album') return albums().find(a => a.key === arg)?.name || 'Album';
   if (kind === 'playlist') return S.playlists.find(p => p.id === arg)?.name || 'Playlist';
   if (kind === 'mix') return mixes().find(m => String(m.n) === arg)?.name || 'Mix';
@@ -1240,18 +1241,31 @@ const DEFAULT_DIR = { added: 'desc', title: 'asc', artist: 'asc', plays: 'desc',
 const sortDirNow = () => S.sortDir || DEFAULT_DIR[S.sort] || 'desc';
 function setSort(key) { // a new column starts in its natural direction; the active one reverses
   if (S.sort === key) S.sortDir = sortDirNow() === 'asc' ? 'desc' : 'asc'; else { S.sort = key; S.sortDir = DEFAULT_DIR[key] || 'desc'; }
-  lsSet('vinyl.sort', S.sort); lsSet('vinyl.sortDir', S.sortDir); renderRoute(true);
+  lsSet('vinyl.sort', S.sort); lsSet('vinyl.sortDir', S.sortDir);
+  followSort(librarySorted()); renderRoute(true);
 }
 const fmtDate = secs => secs ? new Date(secs * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 const SORT_BY = { album: (a, b) => (a.album || '').localeCompare(b.album || '') || a.title.localeCompare(b.title), duration: (a, b) => (a.duration || 0) - (b.duration || 0), added: (a, b) => b.added - a.added, title: (a, b) => a.title.localeCompare(b.title), artist: (a, b) => (a.artist || '').localeCompare(b.artist || '') || a.title.localeCompare(b.title), plays: (a, b) => (b.plays || 0) - (a.plays || 0) };
 const sortIds = (ids, by) => SORT_BY[by] ? ids.map(trackOf).filter(Boolean).sort(SORT_BY[by]).map(t => t.id) : ids;
 const plSortOf = pid => lsGet('vinyl.plSort', {})[pid] || 'custom';
+/* The Songs page's list in the order it is showing. */
+function librarySorted() {
+  const ts = S.tracks.slice().sort(SORT_BY[S.sort] || SORT_BY.added);
+  if (sortDirNow() !== (DEFAULT_DIR[S.sort] || 'desc')) ts.reverse();
+  return ts.map(t => t.id);
+}
+/* Re-sorting the list that is playing: carry on from the current song in the new order. */
+function followSort(ids) {
+  const now = new Set(ids);
+  if (!P.cur || P.label !== sourceLabelForRoute() || !P.ctx.every(id => now.has(id))) return;
+  const at = P.order[P.pos] || P.cur.id;
+  P.ctx = ids.slice();
+  if (!P.shuffle) { P.order = ids.slice(); P.pos = P.order.indexOf(at); }
+  saveStateSoon();
+}
 function renderLibrary_() {
   const sorts = { added: 'Recently added', title: 'Title', artist: 'Artist', plays: 'Most played' };
-  let ts = S.tracks.slice();
-  ts.sort(SORT_BY[S.sort] || SORT_BY.added);
-  if (sortDirNow() !== (DEFAULT_DIR[S.sort] || 'desc')) ts.reverse();
-  const ids = ts.map(t => t.id);
+  const ids = librarySorted();
   $('#view').innerHTML = `<h1 class="big">Your songs</h1><div class="meta note" style="margin-top:6px">${plural(ids.length, 'song')} · ${fmtLong(totalDur(ids))}</div>
     <div class="actions" style="margin-top:10px"><button class="go lg" data-act="play-ids" data-key="all" aria-label="Play all">${ICON.play}</button>
     ${Object.entries(sorts).map(([k, v]) => `<button class="chip ${S.sort === k ? 'on' : ''}" data-act="sort" data-sort="${k}">${v}</button>`).join('')}</div>
@@ -1468,7 +1482,7 @@ async function onSort(kind, from, to) {
   } else if (kind.startsWith('playlist:')) {
     const pid = kind.slice(9), pl = S.playlists.find(p => p.id === pid); if (!pl) return;
     const ids = (pl.track_ids || []).filter(id => S.by.has(id)); moveItem(ids, from, to);
-    pl.track_ids = ids; S.ver++; renderRoute(true); renderLibrary();
+    pl.track_ids = ids; S.ver++; followSort(ids); renderRoute(true); renderLibrary();
     try { await api(`/api/playlists/${pid}/order`, { method: 'PUT', body: { track_ids: ids } }); }
     catch { toast("Couldn't save the new order"); await refreshPlaylists(); renderRoute(true); }
   } else if (kind === 'playlists') {
@@ -2136,12 +2150,12 @@ async function putBackInPlaylist(pid, ids, before) {
 const removeFromPlaylist = (pid, id) => takeOutOfPlaylist(pid, [id]);
 async function deleteTrack(t) {
   if (!await modal({ title: 'Delete from library?', text: `"${t.title}" will be deleted from disk. This cannot be undone.`, ok: 'Delete', danger: true })) return;
-  await api(`/api/tracks/${enc(t.id)}`, { method: 'DELETE' });
-  const wasCur = P.cur?.id === t.id;
-  if (wasCur) { audio.pause(); P.pos = Math.max(-1, P.order.indexOf(t.id) - 1); }
-  P.ctx = P.ctx.filter(x => x !== t.id); P.order = P.order.filter(x => x !== t.id); P.userQ = P.userQ.filter(x => x !== t.id);
-  await loadAll();
-  if (wasCur) { P.cur = null; if (P.order.length || P.userQ.length) next(false); else { audio.removeAttribute('src'); renderBarTrack(); renderNP(); } } renderLibrary(); renderRoute(true); toast('Deleted');
+  const held = releaseAudio(new Set([t.id]));
+  try { await api(`/api/tracks/${enc(t.id)}`, { method: 'DELETE' }); }
+  catch (e) { toast(e.message); }
+  await afterTracksGone([t.id], held);
+  renderLibrary(); renderRoute(true);
+  if (!S.by.has(t.id)) toast('Deleted');
 }
 
 /* ------------------------------------------------------------------ router */
@@ -2239,23 +2253,40 @@ function updateSelBar() {
     <button class="danger" data-act="sel-delete">Delete</button>
     <button class="x" data-act="sel-clear" aria-label="Clear selection" title="Clear selection (Esc)">${ICON.x}</button>`;
 }
-/* After songs are deleted: drop them from what's playing and queued, then reload. */
-async function afterTracksGone(gone) {
-  const wasCur = P.cur && gone.has(P.cur.id);
-  if (wasCur) { audio.pause(); P.pos = Math.max(-1, P.order.indexOf(P.cur.id) - 1); }
-  P.ctx = P.ctx.filter(x => !gone.has(x)); P.order = P.order.filter(x => !gone.has(x)); P.userQ = P.userQ.filter(x => !gone.has(x));
+/* Lets go of the playing song before its file is deleted. Returns where it was. */
+function releaseAudio(ids) {
+  if (!P.cur || !ids.has(P.cur.id)) return null;
+  const held = { at: audio.currentTime, playing: !audio.paused };
+  audio.pause(); audio.removeAttribute('src'); audio.load();
+  return held;
+}
+/* After deleting: reload, then drop whatever is really gone from what's playing and queued. */
+async function afterTracksGone(ids, held) {
   await loadAll();
-  if (wasCur) { P.cur = null; if (P.order.length || P.userQ.length) next(false); else { audio.removeAttribute('src'); renderBarTrack(); renderNP(); } }
-  S.cache = {};
+  const gone = new Set(ids.filter(id => !S.by.has(id)));
+  const wasCur = P.cur && gone.has(P.cur.id);
+  // the songs before this place may be going too, so count what survives ahead of it
+  const kept = x => !gone.has(x);
+  if (P.pos >= 0) P.pos = P.order.slice(0, P.pos).filter(kept).length - (kept(P.order[P.pos]) ? 0 : 1);
+  P.ctx = P.ctx.filter(kept); P.order = P.order.filter(kept); P.userQ = P.userQ.filter(kept);
+  S.cache = {}; dups = null;
+  if (wasCur) {
+    P.cur = null;
+    if (held?.playing && (P.order.length || P.userQ.length)) next(false);
+    else { renderBarTrack(); renderNP(); }
+  } else if (held && P.cur) loadTrack(P.cur.id, held.playing, held.at); // it couldn't be deleted
 }
 async function deleteMany(ids) {
   if (!await modal({ title: `Delete ${plural(ids.length, 'song')} from your library?`, text: `${ids.length === 2 ? 'Both songs' : `All ${ids.length} songs`} will be deleted from disk, and removed from every playlist. This cannot be undone.`, ok: 'Delete', danger: true })) return;
+  const held = releaseAudio(new Set(ids));
   let r;
   try { r = await api('/api/tracks/batch-delete', { method: 'POST', body: { track_ids: ids } }); }
-  catch (e) { toast(e.message); return; }
-  await afterTracksGone(new Set(ids));
+  catch (e) { toast(e.message); }
+  await afterTracksGone(ids, held);
   renderLibrary(); renderRoute(true);
-  toast(`Deleted ${plural(r.deleted ?? ids.length, 'song')}`);
+  if (!r) return;
+  const left = ids.filter(id => S.by.has(id)).length;
+  toast(left ? `Couldn't delete ${plural(left, 'song')}. Another program may be using ${left === 1 ? 'it' : 'them'}.` : `Deleted ${plural(r.deleted ?? ids.length, 'song')}`);
 }
 const removeManyFromPlaylist = (pid, ids) => takeOutOfPlaylist(pid, ids);
 async function moveToPlaylist(ids, from, to) {
@@ -2347,7 +2378,7 @@ document.addEventListener('click', async e => {
       case 'pl-describe': describePlaylist(d.id); return;
       case 'goto-add': go('#/add'); return;
       case 'sort': setSort(d.sort); return;
-      case 'pl-sort': { const all = lsGet('vinyl.plSort', {}); if (d.sort === 'custom') delete all[d.pid]; else all[d.pid] = d.sort; lsSet('vinyl.plSort', all); renderRoute(true); return; }
+      case 'pl-sort': { const all = lsGet('vinyl.plSort', {}); if (d.sort === 'custom') delete all[d.pid]; else all[d.pid] = d.sort; lsSet('vinyl.plSort', all); followSort(sourceIds('playlist:' + d.pid)); renderRoute(true); return; }
       case 'queue-remove': queueRemove(d.sec, +d.i); return;
       case 'clear-queue': P.userQ = []; renderRoute(true); renderNP(); saveStateSoon(); return;
       case 'ai-sync': if (P.cur) aiSync(P.cur); return;

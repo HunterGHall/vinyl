@@ -559,7 +559,11 @@ def route(req: Request) -> Response:
         case ("POST", ["api", "tracks", "batch-meta"]):
             return batch_meta(req.obj())
         case ("DELETE", ["api", "tracks", *rest]):
-            library.delete_tracks(["/".join(rest)])
+            track_id = "/".join(rest)
+            library.delete_tracks([track_id])
+            left = library.safe_track_path(track_id)
+            if left is not None and left.is_file():
+                return err(409, "Couldn't delete the file. Another program may be using it.")
             return empty()
         case ("POST", ["api", "data", "refresh"]):
             with lock():
@@ -796,16 +800,19 @@ class Handler(BaseHTTPRequestHandler):
             if response.file is None:
                 self.wfile.write(response.body)
                 return
-            with open(response.file, "rb") as f:
-                f.seek(response.start)
-                left = response.length
-                while left > 0:
+            offset, left = response.start, response.length
+            while left > 0:
+                # opened for each chunk, never while waiting on the player: Windows won't
+                # delete a file that is open, and a paused player can stall a send for minutes
+                with open(response.file, "rb") as f:
+                    f.seek(offset)
                     chunk = f.read(min(left, 64 * 1024))
-                    if not chunk:
-                        self.close_connection = True
-                        break
-                    self.wfile.write(chunk)
-                    left -= len(chunk)
+                if not chunk:
+                    self.close_connection = True
+                    break
+                self.wfile.write(chunk)
+                offset += len(chunk)
+                left -= len(chunk)
         except OSError:  # the player stops reading audio it no longer needs
             self.close_connection = True
 

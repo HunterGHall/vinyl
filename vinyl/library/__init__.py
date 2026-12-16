@@ -656,12 +656,16 @@ def add_track_to_playlist_record(pid: str, track_id: str) -> None:
 
 
 def _remove_if_file(path: Path) -> bool:
-    try:
-        if path.is_file():
+    for attempt in range(20):  # Windows refuses while something is reading it: wait that out
+        try:
+            if not path.is_file():
+                return False
             path.unlink()
             return True
-    except OSError:
-        pass
+        except PermissionError:
+            time.sleep(0.1)
+        except OSError:
+            break
     return False
 
 
@@ -675,8 +679,11 @@ def delete_tracks(track_ids: list) -> int:
         path = safe_track_path(track_id)
         if path is None:
             continue
-        gone.add(track_id)
         deleted += _remove_if_file(path)
+        if path.is_file():  # still there, so keep its cover, likes and playlist places too
+            store.warn(f"Couldn't delete {track_id}: the file is in use")
+            continue
+        gone.add(track_id)
         _remove_if_file(cover_path_for(path))
     if not gone:
         return 0

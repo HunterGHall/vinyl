@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from vinyl import library
 from vinyl.base import db, store, util
@@ -24,6 +25,16 @@ class LibraryTests(unittest.TestCase):
         shutil.rmtree(self.home, ignore_errors=True)
         os.environ.pop("MUSIC_HOME", None)
         store.reset_paths()
+
+    def test_a_song_whose_file_is_in_use_keeps_its_details(self):
+        song = self.lib / "A - B.mp3"
+        song.write_bytes(b"x")
+        library.save_playlists([{"id": "p", "name": "P", "track_ids": [song.name]}])
+        with mock.patch.object(library, "_remove_if_file", return_value=False):
+            self.assertEqual(library.delete_tracks([song.name]), 0)
+        self.assertEqual(library.load_playlists()[0]["track_ids"], [song.name])
+        self.assertEqual(library.delete_tracks([song.name]), 1)
+        self.assertEqual(library.load_playlists()[0]["track_ids"], [])
 
     def test_names_come_from_the_filename_and_metadata_wins(self):
         song = self.lib / "Artist - Title.mp3"
