@@ -63,7 +63,7 @@ Download **`vinyl-setup.exe`** from the [latest release](https://github.com/Hunt
 
 **Now Playing**
 - The record is rendered as live ASCII and spins while music plays, on a platter tinted from the cover, next to big synced lyrics.
-- **AI lyric sync** (optional, off until you download it in Settings): listens to each song on your graphics card and times the lyrics to your copy of the file, keeping LRCLIB's timing where its own doesn't hold up. It needs an NVIDIA card, Python 3.10+ and ffmpeg, works best on English lyrics, and downloads about 450 MB of tools and models, plus several GB if PyTorch isn't already installed. It all lives in the `ai` folder next to your data; delete that folder to remove it.
+- **AI lyric sync** (optional, off until you download it in Settings): once downloaded, an **AI sync** button on Now Playing listens to that song on your graphics card and times the lyrics to your copy of the file, keeping LRCLIB's timing where its own doesn't hold up. It needs an NVIDIA card, Python 3.10+ and ffmpeg, works best on English lyrics, and downloads about 450 MB of tools and models, plus several GB if PyTorch isn't already installed. It all lives in the `ai` folder next to your data; delete that folder to remove it.
 
 **Keeping it running**
 - Add Music offers to install yt-dlp and ffmpeg when they are missing, and Settings can find duplicates, reset your recommendations or delete your data.

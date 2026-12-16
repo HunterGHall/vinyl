@@ -190,19 +190,12 @@ def save_offset(track_id: str, offset: float) -> None:
         store.write_json(cache_file, cached, pretty=True, backup=False)
 
 
-def _queue_ai(track_id: str) -> None:
-    from . import aisync  # aisync builds on this module
-
-    aisync.enqueue(track_id)
-
-
 def fetch_with_song(path: Path) -> None:
     """Fetches a freshly downloaded song's lyrics as part of its download. Never fails."""
     if not library.lyrics_enabled():
         return
     try:
         lyrics_for(path, False)
-        _queue_ai(path.name)
     except Exception as e:  # offline or the service is down: they load on demand later
         store.info(f"Lyrics lookup failed for {path.name}: {e}")
 
@@ -220,7 +213,6 @@ def prefetch_async(track_ids: list) -> None:
                 continue
             try:
                 lyrics_for(path, False)
-                _queue_ai(track_id)
             except Exception:
                 return  # offline - stop quietly
             time.sleep(0.4)  # be gentle with the free service

@@ -311,8 +311,6 @@ def update_settings(body: dict) -> Response:
         if seconds is not None and 1 <= seconds <= 12:
             s["crossfade_seconds"] = seconds
         library.save_settings(s)
-    if body.get("ai_sync") is True:
-        aisync.queue_library()
     return ok(s)
 
 
@@ -592,6 +590,11 @@ def route(req: Request) -> Response:
 
         case ("GET", ["api", "aisync"]):
             return ok(aisync.status())
+        case ("POST", ["api", "tracks", track_id, "aisync"]):
+            file = library.safe_track_path(track_id)
+            if not file or not file.is_file():
+                return not_found()
+            return ok({"started": True}) if aisync.enqueue(file.name) else err(400, "AI lyric sync is off")
         case ("POST", ["api", "aisync", "install"]):
             return json_response(202, {"started": aisync.install()})
 

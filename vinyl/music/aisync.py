@@ -1,8 +1,8 @@
 """AI lyric sync, an optional add-on: times each line of a song's lyrics against the actual
 audio file. Off until switched on in Settings, which installs what it needs into <home>/ai.
 
-Songs are processed one at a time in the background by aisync_worker.py, and the timing is kept
-beside the cached lyrics. LRCLIB's timing is used wherever the AI's doesn't hold up.
+Nothing is retimed on its own: a song is queued when the user asks for it on Now Playing. It is
+processed in the background by aisync_worker.py, and the timing is kept beside the cached lyrics. LRCLIB's timing is used wherever the AI's doesn't hold up.
 """
 
 import hashlib
@@ -152,8 +152,6 @@ def install() -> bool:
             store.warn(error)
         with _state_lock:
             _install.update(installing=False, step=None, error=error)
-        if error is None:
-            queue_library()
 
     threading.Thread(target=work, daemon=True).start()
     return True
@@ -219,57 +217,46 @@ def _cached(path: Path):
 
 
 def apply(path: Path, result: dict) -> dict:
-    """The lyrics result with AI timing in place of LRCLIB's, when it's ready. A song not yet
-    done goes to the front of the queue and is marked "pending"."""
+    """The lyrics result with AI timing in place of LRCLIB's, where the song has been synced.
+    `ai` tells the page what to offer; it is absent when AI sync is off or there are no words."""
     lines = _lines(result)
     if not lines or not enabled():
         return result
     ai = (_cached(path) or {}).get("ai")
-    if not isinstance(ai, dict) or ai.get("sig") != _signature(path, lines):
-        enqueue(path.name, first=True)
-        return {**result, "ai": "pending"}
-    if not ai.get("synced"):
-        return {**result, "ai": "kept"}
-    return {**result, "synced": ai["synced"], "offset": 0, "ai": "used"}
+    if isinstance(ai, dict) and ai.get("sig") == _signature(path, lines):
+        if not ai.get("synced"):
+            return {**result, "ai": "kept"}
+        return {**result, "synced": ai["synced"], "offset": 0, "ai": "used"}
+    with _queue_lock:
+        if path.name == _current or path.name in _queue:
+            return {**result, "ai": "pending"}
+    return {**result, "ai": "failed" if path.name in _failed else "ready"}
 
 
 # ---------------- the queue ----------------
 
 _queue_lock = threading.Lock()
 _queue: deque = deque()
+_failed: set = set()  # songs whose last try hit an error; they can be asked for again
 _current = None
 _running = False
 
 
-def enqueue(track_id: str, first: bool = False) -> None:
+def enqueue(track_id: str) -> bool:
+    """Times one song in the background. False when AI sync is off."""
     global _running
     if not enabled():
-        return
+        return False
     with _queue_lock:
-        if track_id == _current:
-            return
-        if track_id in _queue:
-            if not first:
-                return
-            _queue.remove(track_id)
-        _queue.appendleft(track_id) if first else _queue.append(track_id)
+        _failed.discard(track_id)
+        if track_id == _current or track_id in _queue:
+            return True
+        _queue.append(track_id)
         if _running:
-            return
+            return True
         _running = True
     threading.Thread(target=_work, daemon=True).start()
-
-
-def queue_library() -> None:
-    """Every song with saved lyrics that hasn't been timed yet."""
-    if not enabled():
-        return
-    for path in library.find_track_paths():
-        entry = _cached(path)
-        if entry is None:
-            continue
-        lines = _lines(entry["result"])
-        if lines and (entry.get("ai") or {}).get("sig") != _signature(path, lines):
-            enqueue(path.name)
+    return True
 
 
 def _work() -> None:
@@ -297,10 +284,15 @@ def _work() -> None:
             reply = json.loads(worker.stdout.readline())  # an empty line means it died
             if "error" in reply:
                 store.warn(f"AI sync failed for {path.name}: {reply['error']}")
-            _save(path, lines, reply)
+                _failed.add(path.name)
+            else:
+                _save(path, lines, reply)
     except Exception as e:
         store.warn(f"AI sync stopped: {type(e).__name__}: {e}")
         with _queue_lock:
+            _failed.update(_queue)
+            if _current:
+                _failed.add(_current)
             _queue.clear()
             _current, _running = None, False
     finally:
@@ -323,7 +315,7 @@ def _start_worker() -> subprocess.Popen:
 
 def _save(path: Path, lines: list, reply: dict) -> None:
     """Keeps the outcome, including "no good" (so the song isn't tried again every start)."""
-    synced = None if "error" in reply else merge(lines, reply["starts"], reply["conf"])
+    synced = merge(lines, reply["starts"], reply["conf"])
     with lock():
         entry = _cached(path)
         if entry is None or _lines(entry["result"]) != lines:

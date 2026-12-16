@@ -565,7 +565,7 @@ function renderNP() {
     <div class="np-head">${esc(P.label || 'Now playing')}</div>
     <div class="np-title"><div><div class="tt">${esc(t.title)}</div><div class="np-artist">${t.isPv ? esc(t.artist) + (t.item?.album ? ' · ' + esc(t.item.album) : '') : artistLink(t) + (t.album ? ` · <a href="${albumHref(t)}">${esc(t.album)}</a>` : '')}</div></div>${heartBtn(t.id)}</div>
     ${t.isPv ? `<div class="pv-note">Downloading this song to your library. It starts playing as soon as it is ready.</div>` : ''}
-    ${t.isPv || !S.lyrics ? '' : `<div class="np-sec grow"><h4>Lyrics <button data-act="refresh-lyrics">Reload</button></h4><div id="lyr" class="lyr plain"><p class="note">Loading lyrics…</p></div></div>`}`;
+    ${t.isPv || !S.lyrics ? '' : `<div class="np-sec grow"><h4>Lyrics <button id="ai-btn" data-act="ai-sync" hidden></button> <button data-act="refresh-lyrics">Reload</button></h4><div id="lyr" class="lyr plain"><p class="note">Loading lyrics…</p></div></div>`}`;
   if (!t.isPv && S.lyrics) loadLyrics(t);
 }
 
@@ -578,6 +578,7 @@ async function loadLyrics(t, refresh = false) {
   }
   if (lyricFor !== t.id) return;
   if (res.ai === 'pending') awaitAiTiming(t);
+  showAiButton(res.ai);
   const box = $('#lyr'); if (!box) return;
   if (res.status !== 'found') {
     const msg = { none: 'No lyrics found for this song.', instrumental: 'Instrumental.', disabled: 'Lyrics are turned off.', error: "Couldn't reach the lyrics service." }[res.status] || 'No lyrics.';
@@ -593,7 +594,21 @@ async function loadLyrics(t, refresh = false) {
     box.innerHTML = String(res.plain || '').split('\n').map(l => `<p>${esc(l) || '&nbsp;'}</p>`).join('');
   }
 }
-/* AI sync runs in the background: swap its timing in once this song is done. */
+/* AI sync is asked for one song at a time; the button says where this one stands. */
+function showAiButton(state) {
+  const b = $('#ai-btn'); if (!b) return;
+  b.hidden = !state;
+  b.disabled = !['ready', 'failed'].includes(state);
+  b.textContent = { ready: 'AI sync', pending: 'Syncing…', used: 'AI synced', kept: 'AI kept original', failed: 'AI failed, retry' }[state] || '';
+}
+async function aiSync(t) {
+  showAiButton('pending');
+  try { await api(`/api/tracks/${enc(t.id)}/aisync`, { method: 'POST' }); }
+  catch (e) { toast(e.message); showAiButton('ready'); return; }
+  if (lyricFor === t.id) awaitAiTiming(t);
+}
+
+/* It runs in the background: swap the new timing in once this song is done. */
 let aiTimer = 0;
 function awaitAiTiming(t) {
   clearTimeout(aiTimer);
@@ -1109,7 +1124,7 @@ async function refreshAiSync() {
   let d;
   try { d = await api('/api/aisync'); } catch { return; }
   const row = $('#ai-row'); if (!row) return;
-  const about = 'Listens to each song on your graphics card and times the lyrics to it. English lyrics only.';
+  const about = 'Adds an AI sync button to Now Playing that times a song’s lyrics on your graphics card. English lyrics only.';
   const note = d.installing ? `Setting up: ${d.step}… You can keep listening.`
     : d.error ? d.error
     : !d.installed ? `${about} Optional download, several GB if PyTorch isn't installed yet.${d.reason ? ' ' + d.reason : ''}`
@@ -2335,6 +2350,7 @@ document.addEventListener('click', async e => {
       case 'pl-sort': { const all = lsGet('vinyl.plSort', {}); if (d.sort === 'custom') delete all[d.pid]; else all[d.pid] = d.sort; lsSet('vinyl.plSort', all); renderRoute(true); return; }
       case 'queue-remove': queueRemove(d.sec, +d.i); return;
       case 'clear-queue': P.userQ = []; renderRoute(true); renderNP(); saveStateSoon(); return;
+      case 'ai-sync': if (P.cur) aiSync(P.cur); return;
       case 'refresh-lyrics': if (P.cur) loadLyrics(P.cur, true); return;
       case 'scroll-shelf': { const g = actEl.closest('.shelf').querySelector('.grid'); g.scrollBy({ left: +d.dir * Math.max(240, g.clientWidth * 0.85), behavior: 'smooth' }); return; }
       case 'toggle-shelf': { const g = actEl.closest('.shelf').querySelector('.grid'); const open = g.classList.toggle('open'); actEl.textContent = open ? 'Show less' : 'Show all'; actEl.setAttribute('aria-expanded', open); return; }

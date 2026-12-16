@@ -150,9 +150,6 @@ def start_services() -> None:
     def later():
         time.sleep(5)
         scan_loudness_async()
-        from ..music import aisync  # it builds on the library
-
-        aisync.queue_library()
 
     _spawn(later)
 
