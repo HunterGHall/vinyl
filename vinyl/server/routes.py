@@ -14,7 +14,7 @@ from .. import library
 from ..base import store, util
 from ..base.store import lock, paths
 from ..library import importer, tools
-from ..music import discover, download, lyrics
+from ..music import aisync, discover, download, lyrics
 from ..system import deps, mediakeys, opener, update
 
 MAX_BODY = 10_000_000
@@ -278,7 +278,7 @@ def track_lyrics(track_id: str, refresh: bool) -> Response:
     if not library.lyrics_enabled():
         return ok({"status": "disabled"})
     try:
-        return ok(lyrics.lyrics_for(path, refresh))
+        return ok(aisync.apply(path, lyrics.lyrics_for(path, refresh)))
     except Exception as e:  # offline or the service is down: report it, don't cache the failure
         store.info(f"Lyrics lookup failed for {track_id}: {e}")
         return ok({"status": "error", "message": "Couldn't reach the lyrics service."})
@@ -302,7 +302,7 @@ def lyrics_offset(track_id: str, body: dict) -> Response:
 def update_settings(body: dict) -> Response:
     with lock():
         s = library.load_settings()
-        for key in ("normalize_volume", "lyrics_enabled"):
+        for key in ("normalize_volume", "lyrics_enabled", "ai_sync"):
             if isinstance(body.get(key), bool):
                 s[key] = body[key]
         if body.get("transition_mode") in library.TRANSITION_MODES:
@@ -311,6 +311,8 @@ def update_settings(body: dict) -> Response:
         if seconds is not None and 1 <= seconds <= 12:
             s["crossfade_seconds"] = seconds
         library.save_settings(s)
+    if body.get("ai_sync") is True:
+        aisync.queue_library()
     return ok(s)
 
 
@@ -587,6 +589,11 @@ def route(req: Request) -> Response:
             return lyrics_offset(track_id, req.obj())
         case ("GET", ["api", "tracks", track_id, "lyrics"]):
             return track_lyrics(track_id, req.param("refresh") == "1")
+
+        case ("GET", ["api", "aisync"]):
+            return ok(aisync.status())
+        case ("POST", ["api", "aisync", "install"]):
+            return json_response(202, {"started": aisync.install()})
 
         # ---- duplicates / names ----
         case ("GET", ["api", "duplicates"]):

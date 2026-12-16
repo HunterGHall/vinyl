@@ -150,6 +150,9 @@ def start_services() -> None:
     def later():
         time.sleep(5)
         scan_loudness_async()
+        from ..music import aisync  # it builds on the library
+
+        aisync.queue_library()
 
     _spawn(later)
 
@@ -581,6 +584,7 @@ def _default_settings() -> dict:
         "transition_mode": "gapless",  # off | gapless | crossfade
         "crossfade_seconds": 5,
         "lyrics_enabled": True,
+        "ai_sync": False,  # the optional AI lyric timing add-on
     }
 
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from vinyl import library
 from vinyl.base import db, store, util
-from vinyl.music import download, lyrics
+from vinyl.music import aisync, download, lyrics
 from vinyl.system import deps, thumbbar
 
 
@@ -125,6 +125,31 @@ class LyricsTests(unittest.TestCase):
         best, diff, tier = lyrics.pick(results, ["Song"], ["A"], 200)
         self.assertEqual((best["duration"], tier), (201, "exact"))
         self.assertIsNone(lyrics.pick(results, ["Other"], ["A"], 200))
+
+
+class AiSyncTests(unittest.TestCase):
+    LINES = [{"t": 10.0, "text": "one"}, {"t": 20.0, "text": "two"}, {"t": 25.0, "text": ""},
+             {"t": 30.0, "text": "three"}, {"t": 40.0, "text": "four"}]
+
+    def test_ai_timing_replaces_lrclib_and_wordless_lines_shift_with_it(self):
+        out = aisync.merge(self.LINES, [12.0, 22.1, None, 31.9, 42.0], [0.3] * 5)
+        self.assertEqual([line["t"] for line in out], [12.0, 22.1, 27.0, 31.9, 42.0])
+
+    def test_one_stray_line_keeps_lrclib_timing(self):
+        out = aisync.merge(self.LINES, [12.0, 22.0, None, 90.0, 42.0], [0.3, 0.3, None, 0.1, 0.3])
+        self.assertEqual([line["t"] for line in out], [12.0, 22.0, 27.0, 32.0, 42.0])
+
+    def test_a_wild_line_keeps_lrclib_timing_however_confident(self):
+        out = aisync.merge(self.LINES, [12.0, 22.0, None, 21.0, 42.0], [0.9] * 5)
+        self.assertEqual([line["t"] for line in out], [12.0, 22.0, 27.0, 32.0, 42.0])
+
+    def test_a_song_that_mostly_disagrees_is_left_alone(self):
+        self.assertIsNone(aisync.merge(self.LINES, [3.0, 50.0, None, 61.0, 99.0], [0.9] * 5))
+
+    def test_untimed_lyrics_need_confidence(self):
+        lines = [{"t": None, "text": "one"}, {"t": None, "text": ""}, {"t": None, "text": "two"}]
+        self.assertEqual([x["t"] for x in aisync.merge(lines, [5.0, None, 9.0], [0.4, None, 0.4])], [5.0, 5.0, 9.0])
+        self.assertIsNone(aisync.merge(lines, [5.0, None, 9.0], [0.1, None, 0.1]))
 
 
 class SpotifyAndYoutubeTests(unittest.TestCase):

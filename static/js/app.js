@@ -577,6 +577,7 @@ async function loadLyrics(t, refresh = false) {
     catch { res = { status: 'error' }; }
   }
   if (lyricFor !== t.id) return;
+  if (res.ai === 'pending') awaitAiTiming(t);
   const box = $('#lyr'); if (!box) return;
   if (res.status !== 'found') {
     const msg = { none: 'No lyrics found for this song.', instrumental: 'Instrumental.', disabled: 'Lyrics are turned off.', error: "Couldn't reach the lyrics service." }[res.status] || 'No lyrics.';
@@ -591,6 +592,19 @@ async function loadLyrics(t, refresh = false) {
     box.className = 'lyr plain';
     box.innerHTML = String(res.plain || '').split('\n').map(l => `<p>${esc(l) || '&nbsp;'}</p>`).join('');
   }
+}
+/* AI sync runs in the background: swap its timing in once this song is done. */
+let aiTimer = 0;
+function awaitAiTiming(t) {
+  clearTimeout(aiTimer);
+  aiTimer = setTimeout(async () => {
+    if (lyricFor !== t.id) return;
+    let res;
+    try { res = await api(`/api/tracks/${enc(t.id)}/lyrics`); } catch { return; }
+    if (res.ai === 'pending') { awaitAiTiming(t); return; }
+    lyricCache.set(t.id, res);
+    if (lyricFor === t.id) loadLyrics(t);
+  }, 4000);
 }
 function highlightLyric(c) {
   if (!lyricLines.length) return;
@@ -1062,6 +1076,7 @@ document.addEventListener('change', async e => {
   catch (err) { el.checked = !val; toast(err.message); return; }
   if (key === 'lyrics_enabled') { lyricCache.clear(); if (S.lyrics && P.cur && !P.cur.isPv) loadLyrics(P.cur); }
   if (key === 'normalize_volume') applyVolume();
+  if (key === 'ai_sync') { lyricCache.clear(); if (S.lyrics && P.cur && !P.cur.isPv) loadLyrics(P.cur); refreshAiSync(); }
 });
 
 function renderSettings() {
@@ -1073,6 +1088,7 @@ function renderSettings() {
     <section class="shelf"><div class="shelf-head"><div><h2>Playback</h2><div class="sub">How songs sound and what shows while they play</div></div></div>
       <div class="set-row"><div><b>Volume levelling</b><div class="note">Turns loud songs down so everything plays at a similar volume.</div></div><label class="switch"><input type="checkbox" data-setting="normalize_volume" aria-label="Volume levelling" ${S.settings?.normalize_volume !== false ? 'checked' : ''}><span></span></label></div>
       <div class="set-row"><div><b>Lyrics</b><div class="note">Look up lyrics for your songs and show them in Now Playing.</div></div><label class="switch"><input type="checkbox" data-setting="lyrics_enabled" aria-label="Lyrics" ${S.settings?.lyrics_enabled !== false ? 'checked' : ''}><span></span></label></div>
+      <div class="set-row" id="ai-row"><div><b>AI lyric sync</b><div class="note">Checking…</div></div></div>
     </section>
     <section class="shelf"><div class="shelf-head"><div><h2>Your data</h2><div class="sub">Everything lives in the data and library folders next to the app</div></div></div>
       <div class="set-row"><div><b>Folders</b><div class="note">Your songs, and Vinyl's settings, playlists and history files.</div></div><div class="set-btns"><button class="pill-btn ghost" data-act="open-folder" data-which="library">Songs folder</button><button class="pill-btn ghost" data-act="open-folder" data-which="data">Data folder</button></div></div>
@@ -1083,7 +1099,27 @@ function renderSettings() {
       <div class="set-row"><div><b>Delete everything</b><div class="note">Deletes every song file, playlist, like and the listening history. This cannot be undone.</div></div><button class="pill-btn danger" data-act="delete-all">Delete everything</button></div>
     </section>`;
   $('#view').style.setProperty('--hue', '#1a120d');
+  refreshAiSync();
   api('/api/update/status').then(st => { const el = $('#upd-ver'); if (el) el.textContent = `Vinyl ${st.current}${S.update ? (S.update.available ? ` · ${S.update.latest} is available` : ' · up to date') : ''}`; }).catch(() => { });
+}
+/* The optional AI lyric timing add-on: offered, installing, or switched on and off. */
+let aiSyncTimer = 0;
+async function refreshAiSync() {
+  clearTimeout(aiSyncTimer);
+  let d;
+  try { d = await api('/api/aisync'); } catch { return; }
+  const row = $('#ai-row'); if (!row) return;
+  const about = 'Listens to each song on your graphics card and times the lyrics to it. English lyrics only.';
+  const note = d.installing ? `Setting up: ${d.step}… You can keep listening.`
+    : d.error ? d.error
+    : !d.installed ? `${about} Optional download, several GB if PyTorch isn't installed yet.${d.reason ? ' ' + d.reason : ''}`
+    : d.enabled && d.remaining ? `Timing ${plural(d.remaining, 'song')} in the background.`
+    : about;
+  const control = d.installing ? ''
+    : d.installed ? `<label class="switch"><input type="checkbox" data-setting="ai_sync" aria-label="AI lyric sync" ${d.enabled ? 'checked' : ''}><span></span></label>`
+    : d.reason ? '' : '<button class="pill-btn ghost" data-act="install-aisync">Download</button>';
+  row.innerHTML = `<div><b>AI lyric sync</b><div class="note">${esc(note)}</div></div>${control}`;
+  if (d.installing || (d.enabled && d.remaining)) aiSyncTimer = setTimeout(refreshAiSync, 3000);
 }
 async function wipe(kind) {
   const cfg = {
@@ -2271,6 +2307,7 @@ document.addEventListener('click', async e => {
       case 'play-card': playSource(d.play); return;
       case 'shuffle-card': playSource(d.play, { shuffle: true }); return;
       case 'play-ids': playSource(d.key); return;
+      case 'install-aisync': { actEl.disabled = true; try { await api('/api/aisync/install', { method: 'POST' }); } catch (e) { toast(e.message); actEl.disabled = false; return; } refreshAiSync(); return; }
       case 'install-deps': { try { await api('/api/deps/install', { method: 'POST' }); } catch (e) { toast(e.message); return; } S.depsWas = true; refreshDeps(); return; }
       case 'check-update': { const i = await checkForUpdate({ manual: true }); const el = $('#upd-ver'); if (el && i) el.textContent = `Vinyl ${i.current}${i.available ? ` · ${i.latest} is available` : ' · up to date'}`; return; }
       case 'open-folder': api('/api/open-folder', { method: 'POST', body: { which: d.which } }).catch(err => toast(err.message)); return;
