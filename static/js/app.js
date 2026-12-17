@@ -549,7 +549,15 @@ function syncHearts() {
     b.title = on ? 'Remove from Liked Songs' : 'Save to Liked Songs';
   });
 }
+let markedId = null;
 function markNow() {
+  // Clicking a song to play it also selects it: once playback moves on, drop that lone selection
+  // so the highlight doesn't stay behind on the old song. A selection of several is left alone.
+  if (markedId !== P.cur?.id) {
+    const sel = $$('.row.sel');
+    if (sel.length === 1 && sel[0].dataset.id === markedId) { sel[0].classList.remove('sel'); updateSelBar(); }
+    markedId = P.cur?.id;
+  }
   $$('.row').forEach(r => r.classList.toggle('now', r.dataset.id === P.cur?.id));
   $$('.lib-item').forEach(r => r.classList.toggle('now', !!r.dataset.playing && r.dataset.playing === P.cur?.id));
 }

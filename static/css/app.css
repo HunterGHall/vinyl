@@ -150,7 +150,7 @@ h1.big{font:700 clamp(32px,5cqw,44px)/1.08 var(--display);letter-spacing:-.025em
 .tl-head .th .arrow{font-size:8px;opacity:.85}
 .tl-head{height:32px;color:var(--faint);font-size:12px;font-weight:500;border-bottom:1px solid var(--line);margin-bottom:4px}
 .row{height:56px;position:relative;cursor:default;user-select:none;border-radius:8px}
-.row:hover{background:var(--hover)}
+.row.now,.row:hover{background:var(--hover)}
 .row.sel{background:rgba(255,255,255,.1)}
 .row .num{text-align:center;color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
 .row .num svg{display:none;width:18px;height:18px;margin:auto;color:var(--text)}
