@@ -296,7 +296,7 @@ body.playing .row.now:hover .num svg.pa{display:block}
 .np-sec h4 .lyr-btn svg{width:17px;height:17px}
 .np-sec h4 #ai-btn{margin-left:auto;margin-right:4px}
 .np-sec h4 #ai-btn:disabled{cursor:default}
-.np-sec h4 #ai-btn.done{color:#ff9a4d}
+.np-sec h4 #ai-btn.done{color:var(--text)}
 .np-sec h4 #ai-btn.failed{color:#ff6b6b}
 .np-sec h4 #ai-btn.busy svg{animation:ai-pulse 1.1s ease-in-out infinite alternate}
 @keyframes ai-pulse{from{opacity:1;transform:scale(1)}to{opacity:.35;transform:scale(.82)}}
