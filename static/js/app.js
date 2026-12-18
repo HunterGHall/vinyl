@@ -383,7 +383,9 @@ function syncRecord() {
   else if (S.np) { AsciiVinyl.start(() => !audio.paused); AsciiVinyl.setCover(P.cur?.cover); }
   else AsciiVinyl.stop();
 }
+const spinCover = () => lsGet('vinyl.spincover', false) === true; // the cover stays still unless asked to turn
 document.body.dataset.record = record();
+document.body.dataset.spincover = spinCover() ? 'on' : 'off';
 function loadTrack(id, autoplay, resumeAt = 0) {
   const t = trackOf(id); if (!t) return;
   P.cur = t; P.recorded = !!t.isPv;
@@ -1120,6 +1122,8 @@ async function mergeDuplicates() {
 document.addEventListener('change', async e => {
   const dup = e.target.closest?.('input[data-dup]');
   if (dup && dups) { dups.keep.set(+dup.dataset.dup, dup.value); drawDuplicates(); return; }
+  const flag = e.target.closest?.('input[data-pref-flag]');
+  if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; return; }
   const pref = e.target.closest?.('select[data-pref]');
   if (pref) { lsSet('vinyl.' + pref.dataset.pref, pref.value); syncRecord(); return; }
   const el = e.target.closest?.('input[data-setting]'); if (!el) return;
@@ -1141,6 +1145,7 @@ function renderSettings() {
       <div class="set-row"><div><b>Volume levelling</b><div class="note">Turns loud songs down so everything plays at a similar volume.</div></div><label class="switch"><input type="checkbox" data-setting="normalize_volume" aria-label="Volume levelling" ${S.settings?.normalize_volume !== false ? 'checked' : ''}><span></span></label></div>
       <div class="set-row"><div><b>Lyrics</b><div class="note">Look up lyrics for your songs and show them in Now Playing.</div></div><label class="switch"><input type="checkbox" data-setting="lyrics_enabled" aria-label="Lyrics" ${S.settings?.lyrics_enabled !== false ? 'checked' : ''}><span></span></label></div>
       <div class="set-row"><div><b>Record</b><div class="note">How the record looks in Now Playing.</div></div><select class="field" data-pref="record" aria-label="Record style" style="width:170px"><option value="real" ${record() === 'real' ? 'selected' : ''}>Real vinyl</option><option value="ascii" ${record() === 'ascii' ? 'selected' : ''}>ASCII</option></select></div>
+      <div class="set-row"><div><b>Spin the cover</b><div class="note">With the real vinyl, the album cover on the label turns with the record. Off by default: the cover stays still.</div></div><label class="switch"><input type="checkbox" data-pref-flag="spincover" aria-label="Spin the cover" ${spinCover() ? 'checked' : ''}><span></span></label></div>
       <div class="set-row" id="ai-row"><div><b>AI lyric sync</b><div class="note">Checking…</div></div></div>
     </section>
     <section class="shelf"><div class="shelf-head"><div><h2>Your data</h2><div class="sub">Everything lives in the data and library folders next to the app</div></div></div>
