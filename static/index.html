@@ -68,6 +68,10 @@ try {
     <div class="stage-art">
       <div class="platter"></div>
       <canvas id="ascii" width="1080" height="1080" aria-label="Spinning ASCII vinyl record"></canvas>
+      <div class="rv" id="rv" aria-label="Spinning vinyl record">
+        <div class="rv-disc"><canvas id="rv-grooves" width="1080" height="1080"></canvas><div class="rv-label"></div></div>
+        <div class="rv-sheen"></div>
+      </div>
     </div>
     <div class="stage-info" id="np"></div>
   </section>
@@ -104,6 +108,7 @@ try {
 <div class="dropzone" id="dropzone" hidden><div><svg viewBox="0 0 24 24"><path d="M9 17.5V6l10-2v11.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="6.5" cy="17.5" r="2.6"/><circle cx="16.5" cy="15.5" r="2.6"/></svg><b>Drop songs or folders to add them to your library</b><span>MP3, M4A, FLAC, WAV, OGG, OPUS, AAC</span></div></div>
 <audio id="audio" preload="auto"></audio>
 <script src="/js/ascii.js"></script>
+<script src="/js/vinyl.js"></script>
 <script src="/js/app.js"></script>
 </body>
 </html>

@@ -375,10 +375,19 @@ function setContext(ids, start = 0, { shuffle = P.shuffle, label = '' } = {}) {
   loadTrack(P.order[P.pos], true);
 }
 
+/* The Now Playing record is either the real-looking vinyl (default) or the ASCII one; only the chosen one runs. */
+const record = () => (lsGet('vinyl.record', 'real') === 'ascii' ? 'ascii' : 'real');
+function syncRecord() {
+  document.body.dataset.record = record();
+  if (record() === 'real') { AsciiVinyl.stop(); RealVinyl.show(); RealVinyl.setCover(P.cur?.cover); }
+  else if (S.np) { AsciiVinyl.start(() => !audio.paused); AsciiVinyl.setCover(P.cur?.cover); }
+  else AsciiVinyl.stop();
+}
+document.body.dataset.record = record();
 function loadTrack(id, autoplay, resumeAt = 0) {
   const t = trackOf(id); if (!t) return;
   P.cur = t; P.recorded = !!t.isPv;
-  AsciiVinyl.setCover(t.cover);
+  (record() === 'real' ? RealVinyl : AsciiVinyl).setCover(t.cover);
   lsSet('vinyl.cover', t.cover || null);
   coverColor(t.cover, 1.05).then(c => { $('#stage').style.setProperty('--tint', c || '#2c2c2f'); if (c) lsSet('vinyl.tint', c); });
   if (t.isPv) { // not in the library yet: download it, then play the real file
@@ -487,7 +496,7 @@ function applyNPState() {
   document.body.classList.toggle('lyrics-off', !S.lyrics);
   $('#nav-np')?.classList.toggle('on', S.np);
   lsSet('vinyl.np', S.np); lsSet('vinyl.lyrics', S.lyrics); syncControls();
-  if (S.np) { AsciiVinyl.start(() => !audio.paused); AsciiVinyl.setCover(P.cur?.cover); renderNP(); } else AsciiVinyl.stop();
+  syncRecord(); if (S.np) renderNP();
 }
 
 function mediaSession() {
@@ -1111,6 +1120,8 @@ async function mergeDuplicates() {
 document.addEventListener('change', async e => {
   const dup = e.target.closest?.('input[data-dup]');
   if (dup && dups) { dups.keep.set(+dup.dataset.dup, dup.value); drawDuplicates(); return; }
+  const pref = e.target.closest?.('select[data-pref]');
+  if (pref) { lsSet('vinyl.' + pref.dataset.pref, pref.value); syncRecord(); return; }
   const el = e.target.closest?.('input[data-setting]'); if (!el) return;
   const key = el.dataset.setting, val = el.checked;
   try { S.settings = await api('/api/settings', { method: 'POST', body: { [key]: val } }); }
@@ -1129,6 +1140,7 @@ function renderSettings() {
     <section class="shelf"><div class="shelf-head"><div><h2>Playback</h2><div class="sub">How songs sound and what shows while they play</div></div></div>
       <div class="set-row"><div><b>Volume levelling</b><div class="note">Turns loud songs down so everything plays at a similar volume.</div></div><label class="switch"><input type="checkbox" data-setting="normalize_volume" aria-label="Volume levelling" ${S.settings?.normalize_volume !== false ? 'checked' : ''}><span></span></label></div>
       <div class="set-row"><div><b>Lyrics</b><div class="note">Look up lyrics for your songs and show them in Now Playing.</div></div><label class="switch"><input type="checkbox" data-setting="lyrics_enabled" aria-label="Lyrics" ${S.settings?.lyrics_enabled !== false ? 'checked' : ''}><span></span></label></div>
+      <div class="set-row"><div><b>Record</b><div class="note">How the record looks in Now Playing.</div></div><select class="field" data-pref="record" aria-label="Record style" style="width:170px"><option value="real" ${record() === 'real' ? 'selected' : ''}>Real vinyl</option><option value="ascii" ${record() === 'ascii' ? 'selected' : ''}>ASCII</option></select></div>
       <div class="set-row" id="ai-row"><div><b>AI lyric sync</b><div class="note">Checking…</div></div></div>
     </section>
     <section class="shelf"><div class="shelf-head"><div><h2>Your data</h2><div class="sub">Everything lives in the data and library folders next to the app</div></div></div>

@@ -454,7 +454,9 @@ body.has-sel .toasts{bottom:calc(var(--dockh) + 90px)}
   .alb,.added{display:none}
   .hero{gap:16px}
 }
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* With Windows' animation effects off, everything stops moving except the turning records: a record that
+   doesn't turn isn't a record */
+@media (prefers-reduced-motion:reduce){*:not(.rv-disc):not(.disc):not(.logo){animation:none!important;transition:none!important}}
 
 .row .alb a:hover,.np-artist a:hover,.hero .meta a:hover{color:var(--text);text-decoration:underline}
 .np-artist a{color:var(--dim)}
@@ -603,6 +605,19 @@ body.desktop .winbar{background:var(--canvas)}
 .bio-src{display:inline-block;margin-top:6px;font-size:12px;color:var(--faint)}
 .bio-src:hover{color:var(--text);text-decoration:underline}
 
+/* ---- the real vinyl (the other choice is the ASCII record) ---- */
+.rv{display:none;position:absolute;width:min(81.5%,calc(100vh - var(--dockh) - 130px));aspect-ratio:1;border-radius:50%;box-shadow:0 30px 70px rgba(0,0,0,.55)}
+body[data-record=real] .rv{display:block}
+body[data-record=real] #ascii,body[data-record=real] .platter{display:none}
+.rv-disc{position:absolute;inset:0;border-radius:50%;animation:rvspin 1.8s linear infinite;animation-play-state:paused}
+body.playing .rv-disc{animation-play-state:running}
+@keyframes rvspin{to{transform:rotate(360deg)}}
+.stage-art .rv-disc canvas{position:absolute;inset:0;width:100%;height:100%;border-radius:50%}
+.rv-label{position:absolute;left:50%;top:50%;width:33%;aspect-ratio:1;transform:translate(-50%,-50%);border-radius:50%;background-image:var(--rv-cover,linear-gradient(#0000,#0000)),radial-gradient(circle at 35% 30%,#f2b068,#d9541b 62%,#9c3510);background-size:cover;background-position:center;box-shadow:0 0 0 2px rgba(0,0,0,.7),inset 0 0 0 1px rgba(0,0,0,.35)}
+.rv-label::before{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle,transparent 55%,rgba(0,0,0,.28) 100%)}
+.rv-label::after{content:"";position:absolute;inset:45.5%;border-radius:50%;background:#0a0a0b;box-shadow:0 0 0 2.5px rgba(210,210,215,.55),inset 0 0 4px #000}
+.rv-sheen{position:absolute;inset:0;border-radius:50%;pointer-events:none;mix-blend-mode:screen;filter:blur(5px);background:conic-gradient(from 0deg,transparent 0 24deg,rgba(255,255,255,.26) 44deg,transparent 74deg 190deg,rgba(255,255,255,.18) 224deg,transparent 256deg);-webkit-mask:radial-gradient(circle,transparent 0 34%,#000 35%);mask:radial-gradient(circle,transparent 0 34%,#000 35%)}
+body.playing 
 @media (prefers-color-scheme:light){
   :root{color-scheme:light;
     --bg:#ffffff;--side:#f4f4f6;--surface:#f2f2f7;--raise:#e6e6eb;--hover:rgba(0,0,0,.05);--line:rgba(0,0,0,.1);
