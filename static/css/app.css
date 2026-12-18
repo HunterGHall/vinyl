@@ -466,7 +466,7 @@ body.has-sel .toasts{bottom:calc(var(--dockh) + 90px)}
 
 /* ---- custom title bar (desktop window only: the native one is turned off) ---- */
 .winbar{display:none}
-body.desktop .winbar{display:flex;position:fixed;top:0;left:0;right:0;height:32px;z-index:100;background:linear-gradient(90deg,var(--side) var(--sidew),var(--bg) var(--sidew));user-select:none}
+body.desktop .winbar{display:flex;position:fixed;top:0;left:0;right:0;height:32px;z-index:100;background:linear-gradient(90deg,var(--side) var(--sidew),var(--hue) var(--sidew));user-select:none}
 body.desktop .shell{margin-top:32px;height:calc(100vh - 32px)}
 body.desktop .stage{top:32px}
 .winbar .drag{flex:1}
