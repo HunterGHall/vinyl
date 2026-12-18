@@ -1261,7 +1261,6 @@ function renderArtist(name) {
     <div class="sect-title" style="margin-top:6px">Popular</div>${trackRows(ids, { album: true })}`;
   tint(ids);
 }
-
 const DEFAULT_DIR = { added: 'desc', title: 'asc', artist: 'asc', plays: 'desc', album: 'asc', duration: 'asc' }; // what the first click on each column gives
 const sortDirNow = () => S.sortDir || DEFAULT_DIR[S.sort] || 'desc';
 function setSort(key) { // a new column starts in its natural direction; the active one reverses
@@ -1294,7 +1293,6 @@ function renderLibrary_() {
   $('#view').innerHTML = `<h1 class="big">Your songs</h1><div class="meta note" style="margin-top:6px">${plural(ids.length, 'song')} · ${fmtLong(totalDur(ids))}</div>
     <div class="actions" style="margin-top:10px"><button class="go lg" data-act="play-ids" data-key="all" aria-label="Play all">${ICON.play}</button>
     ${Object.entries(sorts).map(([k, v]) => `<button class="chip ${S.sort === k ? 'on' : ''}" data-act="sort" data-sort="${k}">${v}</button>`).join('')}</div>
-    <div class="note" style="margin-bottom:6px">Drag songs or folders in from your computer, or drag a song onto a playlist in the sidebar. Ctrl or Shift click selects several. <a href="#/add" style="text-decoration:underline">Add from a link</a></div>
     ${ids.length ? trackRows(ids, { songs: true }) : `<div class="empty"><b>No songs yet</b><div class="drop" style="justify-content:center"><button class="pill-btn" data-act="add-songs">Add songs from this computer</button><button class="pill-btn ghost" data-act="goto-add">Add from a link</button></div></div>`}`;
   $('#view').style.setProperty('--hue', '#3a2a22');
 }
@@ -2407,7 +2405,7 @@ document.addEventListener('click', async e => {
       case 'queue-remove': queueRemove(d.sec, +d.i); return;
       case 'clear-queue': P.userQ = []; renderRoute(true); renderNP(); saveStateSoon(); return;
       case 'ai-sync': if (P.cur) aiSync(P.cur); return;
-      case 'refresh-lyrics': if (P.cur) loadLyrics(P.cur, true); return;
+    case 'refresh-lyrics': if (P.cur) loadLyrics(P.cur, true); return;
       case 'scroll-shelf': { const g = actEl.closest('.shelf').querySelector('.grid'); g.scrollBy({ left: +d.dir * Math.max(240, g.clientWidth * 0.85), behavior: 'smooth' }); return; }
       case 'toggle-shelf': { const g = actEl.closest('.shelf').querySelector('.grid'); const open = g.classList.toggle('open'); actEl.textContent = open ? 'Show less' : 'Show all'; actEl.setAttribute('aria-expanded', open); return; }
       case 'add-to-pl': await addToPlaylist(d.pid, [d.id]); actEl.textContent = 'Added'; actEl.disabled = true; actEl.classList.add('done'); return;
