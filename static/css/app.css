@@ -555,12 +555,52 @@ body.desktop .dropzone{top:32px}
 .row:focus-visible{outline:2px solid var(--accent2);outline-offset:-2px;border-radius:8px}
 
 /* dark-mode.md: "ensure that your app looks good in both appearance modes" and follow the system setting */
+/* ===== Modern layer: floating panels on a dark canvas, softer edges, calmer motion ===== */
+:root{--gap:8px;--rad:18px;--canvas:#09090b;--bg:#101012;--side:#131316;--surface:#1b1b1f;--raise:#27272c;--hover:rgba(255,255,255,.06);--line:rgba(255,255,255,.07);--dockh:80px;--hue:#222226;--tint:#222226}
+.view{--hue:#222226!important}
+.stage{--tint:#222226!important}
+body{background:var(--canvas);letter-spacing:-.003em}
+.shell{padding:var(--gap);gap:var(--gap)}
+body.desktop .shell{padding-top:0}
+body.desktop .winbar{background:var(--canvas)}
+.side{border:0;border-radius:var(--rad);padding:16px 10px 10px}
+.main{border-radius:var(--rad);overflow:hidden;background:var(--bg)}
+.view{background:linear-gradient(180deg,var(--hue) 0,var(--bg) 280px) no-repeat}
+.view>*{animation:rise .3s ease-out both}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}}
+.stage{left:calc(var(--sidew) + var(--gap) * 2);right:var(--gap);top:var(--gap);bottom:var(--gap);border-radius:var(--rad);overflow:hidden;background:radial-gradient(120% 90% at 25% 10%,var(--tint) 0%,var(--bg) 70%)}
+.dock{grid-template-columns:minmax(220px,1.4fr) minmax(300px,400px) minmax(200px,.9fr);left:calc(var(--sidew) + var(--gap) * 2 + 14px);right:calc(var(--gap) + 14px);bottom:calc(var(--gap) + 12px);max-width:940px;margin-inline:auto;border-radius:22px;background:rgba(22,22,26,.72);border-color:rgba(255,255,255,.07);box-shadow:0 12px 40px rgba(0,0,0,.45)}
+.selbar{bottom:calc(var(--dockh) + 36px)}
+::-webkit-scrollbar{width:10px;height:10px}
+.search{height:38px;border-radius:12px;border-color:transparent}
+.search:focus-within{border-color:rgba(255,255,255,.22)}
+.nav-link,.lib-item{border-radius:12px}
+.side-foot{border-top:0}
+.artw .art,.hero .art{border-radius:14px;box-shadow:0 6px 18px rgba(0,0,0,.3)}
+.card:hover .artw .art{transform:translateY(-3px);box-shadow:0 14px 30px rgba(0,0,0,.4)}
+.tr-card,.start{border-radius:20px}
+.tile,.gtile{border-radius:16px}
+.row{border-radius:12px}
+.row .title .art,.wrow .art{border-radius:8px}
+.chip{padding:6px 14px;font-size:13px;background:var(--surface)}
+.chip:hover{filter:none;background:var(--raise)}
+.chip.on{background:var(--text);color:var(--bg)}
+.shelf-head button{color:var(--dim)}
+.shelf-head button:hover{color:var(--text);text-decoration:none}
+.menu{border-radius:14px}
+.mi{border-radius:9px}
+.mi:hover,.mi:focus-visible{background:var(--raise);color:var(--text)}
+.mi:hover svg{color:var(--text)}
+.modal{border-radius:22px}
+.modal-wrap{backdrop-filter:blur(10px)}
+.field{border-radius:12px}
+
 @media (prefers-color-scheme:light){
   :root{color-scheme:light;
     --bg:#ffffff;--side:#f4f4f6;--surface:#f2f2f7;--raise:#e6e6eb;--hover:rgba(0,0,0,.05);--line:rgba(0,0,0,.1);
     --text:#1d1d1f;--dim:#6e6e73;--faint:#6e6e73;
     --accent:#3a3a3c;--accent2:#1d1d1f;--on-accent:#ffffff;--grad:linear-gradient(135deg,#4a4a4d,#1d1d1f);
-    --hue:#ececf0;--tint:#d9d9df;--danger:#c93a2a;--sel:rgba(0,0,0,.08)}
+    --hue:#ececf0;--tint:#d9d9df;--danger:#c93a2a;--sel:rgba(0,0,0,.08);--canvas:#e4e4e9;--side:#f7f7f9;--bg:#ffffff;--surface:#f1f1f5;--raise:#e5e5ea;--hover:rgba(0,0,0,.05);--line:rgba(0,0,0,.08)}
   .view{--hue:#ececf0!important}
   .stage{--tint:#d9d9df!important}
   ::-webkit-scrollbar-thumb{background:rgba(0,0,0,.2);border-color:transparent}
@@ -585,7 +625,7 @@ body.desktop .dropzone{top:32px}
   .uptray{background:rgba(250,250,252,.97)}
   .wincontrols button:hover{background:rgba(0,0,0,.08)}
   .skel-title,.skel-card{background:linear-gradient(100deg,rgba(0,0,0,.05) 30%,rgba(0,0,0,.1) 50%,rgba(0,0,0,.05) 70%);background-size:300% 100%}
-  .stage{background:radial-gradient(120% 90% at 25% 15%,color-mix(in srgb,var(--tint) 34%,#fff) 0%,#ffffff 72%)}
+  .stage{background:radial-gradient(120% 90% at 25% 10%,color-mix(in srgb,var(--tint) 34%,#fff) 0%,#ffffff 72%)}
   .lyr p{color:rgba(0,0,0,.3)}
   .lyr p:hover{color:rgba(0,0,0,.6)}
   .lyr p.past{color:rgba(0,0,0,.5)}
