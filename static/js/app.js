@@ -1260,7 +1260,48 @@ function renderArtist(name) {
     ${actionsHTML('artist:' + k)}
     <div class="sect-title" style="margin-top:6px">Popular</div>${trackRows(ids, { album: true })}`;
   tint(ids);
+  loadArtistProfile(T.names.get(k) || name);
 }
+/* A photo, fan count and short bio from the web (Deezer + Wikipedia). Profiles are remembered for a week, so an
+   artist you have opened (or just pointed at) shows up instantly. Nothing is shown if the artist isn't found. */
+const PROFILE_DAYS = 7;
+const profileKey = name => name.trim().toLowerCase();
+function savedProfile(name) {
+  const hit = lsGet('vinyl.profiles', {})[profileKey(name)];
+  return hit && Date.now() - hit.at < PROFILE_DAYS * 864e5 ? hit.res : null;
+}
+function fetchProfile(name) {
+  return dz(`profile?artist=${enc(name)}`).then(res => {
+    if (res && res.complete !== false) {
+      const all = lsGet('vinyl.profiles', {}), keys = Object.keys(all);
+      if (keys.length > 150) keys.sort((x, y) => all[x].at - all[y].at).slice(0, 30).forEach(k => delete all[k]);
+      all[profileKey(name)] = { at: Date.now(), res }; lsSet('vinyl.profiles', all);
+    }
+    return res;
+  }).catch(() => null);
+}
+function applyProfile(name, res) {
+  const hero = $('#view .hero');
+  if (!res || !hero || $('h1', hero)?.textContent !== name || $('.bio', hero.parentElement)) return;
+  const pic = res.picture || res.image;
+  if (pic) { const art = $('.art', hero); art.innerHTML = ''; art.style.background = `center/cover url('${pic}')`; }
+  if (res.fans) $('.meta', hero).insertAdjacentHTML('beforeend', ` · ${new Intl.NumberFormat(undefined, { notation: 'compact' }).format(res.fans)} fans`);
+  if (res.bio) hero.insertAdjacentHTML('afterend', `<div class="bio"><p data-act="toggle-bio" title="Click to read more">${esc(res.bio)}</p>${res.bio_url ? `<a class="bio-src" data-url="${esc(res.bio_url)}" href="${esc(res.bio_url)}">From Wikipedia</a>` : ''}</div>`);
+}
+function loadArtistProfile(name) {
+  const saved = savedProfile(name);
+  if (saved) { applyProfile(name, saved); return; } // no wait at all
+  fetchProfile(name).then(res => applyProfile(name, res));
+}
+/* Pointing at an artist's name or card starts the lookup, so it is usually ready by the time you click. */
+let profileHover = 0;
+document.addEventListener('mouseover', e => {
+  const el = e.target.closest?.('a[href^="#/artist/"]'); if (!el) return;
+  const name = decodeURIComponent(el.getAttribute('href').slice('#/artist/'.length));
+  if (!name || savedProfile(name)) return;
+  clearTimeout(profileHover); profileHover = setTimeout(() => fetchProfile(name), 150);
+});
+
 const DEFAULT_DIR = { added: 'desc', title: 'asc', artist: 'asc', plays: 'desc', album: 'asc', duration: 'asc' }; // what the first click on each column gives
 const sortDirNow = () => S.sortDir || DEFAULT_DIR[S.sort] || 'desc';
 function setSort(key) { // a new column starts in its natural direction; the active one reverses
@@ -2405,6 +2446,7 @@ document.addEventListener('click', async e => {
       case 'queue-remove': queueRemove(d.sec, +d.i); return;
       case 'clear-queue': P.userQ = []; renderRoute(true); renderNP(); saveStateSoon(); return;
       case 'ai-sync': if (P.cur) aiSync(P.cur); return;
+      case 'toggle-bio': actEl.classList.toggle('open'); return;
     case 'refresh-lyrics': if (P.cur) loadLyrics(P.cur, true); return;
       case 'scroll-shelf': { const g = actEl.closest('.shelf').querySelector('.grid'); g.scrollBy({ left: +d.dir * Math.max(240, g.clientWidth * 0.85), behavior: 'smooth' }); return; }
       case 'toggle-shelf': { const g = actEl.closest('.shelf').querySelector('.grid'); const open = g.classList.toggle('open'); actEl.textContent = open ? 'Show less' : 'Show all'; actEl.setAttribute('aria-expanded', open); return; }

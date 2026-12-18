@@ -595,6 +595,14 @@ body.desktop .winbar{background:var(--canvas)}
 .modal-wrap{backdrop-filter:blur(10px)}
 .field{border-radius:12px}
 
+.hero .art{overflow:hidden}
+.bio{max-width:680px;margin:-6px 0 18px}
+.bio p{color:var(--dim);font-size:14px;line-height:1.6;cursor:pointer;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.bio p:hover{color:var(--text)}
+.bio p.open{-webkit-line-clamp:unset;color:var(--text)}
+.bio-src{display:inline-block;margin-top:6px;font-size:12px;color:var(--faint)}
+.bio-src:hover{color:var(--text);text-decoration:underline}
+
 @media (prefers-color-scheme:light){
   :root{color-scheme:light;
     --bg:#ffffff;--side:#f4f4f6;--surface:#f2f2f7;--raise:#e6e6eb;--hover:rgba(0,0,0,.05);--line:rgba(0,0,0,.1);

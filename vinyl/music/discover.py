@@ -3,6 +3,7 @@ shape as catalog search results, so they can be downloaded through the normal ca
 carry a 30 s `preview` URL for instant listening."""
 
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -154,6 +155,88 @@ def artist(ident: int) -> dict:
         }, True
 
     return _cached(f"artist:{ident}", fill)
+
+
+WIKI = "https://en.wikipedia.org/api/rest_v1/page/summary/"
+MUSIC_WORDS = re.compile(r"\b(singer|songwriter|rapper|musician|band|duo|trio|group|producer|dj|composer|vocalist|instrumentalist|rock|pop|hip hop)\b", re.I)
+PAGE_NAMES = ("", " (band)", " (musician)", " (singer)", " (rapper)", " (group)", " (duo)", " (singer-songwriter)")
+BIO_CHARS = 700
+MIN_FANS = 1000
+
+
+def _plain(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def _short(text: str) -> str:
+    """The opening of a Wikipedia summary, cut at a sentence end."""
+    if len(text) <= BIO_CHARS:
+        return text
+    cut = text[:BIO_CHARS]
+    end = max(cut.rfind(". "), cut.rfind("! "))
+    return cut[: end + 1] if end > 200 else cut.rstrip() + "…"
+
+
+def _wiki_page(title: str, name: str):
+    """(summary or None, reached): one candidate page."""
+    try:
+        page = json.loads(util.http_get_text(WIKI + util.quote_all(title.replace(" ", "_")), 10, 1))
+    except util.HttpError as e:
+        return None, e.code == 404
+    except ValueError:
+        return None, True
+    if page.get("type") != "standard" or _plain(re.sub(r"\s*\(.*\)$", "", page.get("title", ""))) != _plain(name):
+        return None, True
+    if not MUSIC_WORDS.search(f"{page.get('description') or ''} {(page.get('extract') or '')[:240]}"):
+        return None, True
+    extract = (page.get("extract") or "").strip()
+    if not extract:
+        return None, True
+    url = ((page.get("content_urls") or {}).get("desktop") or {}).get("page")
+    return {"text": _short(extract), "url": url, "image": (page.get("thumbnail") or {}).get("source")}, True
+
+
+def _wiki(name: str):
+    """The artist's English Wikipedia summary, or None. Only a page that is about a musician or band and has the
+    artist's name is taken, so "Adele" is not mixed up with a place or a person with the same name.
+    Returns (summary, complete): complete is False when Wikipedia could not be reached."""
+    with ThreadPoolExecutor(max_workers=len(PAGE_NAMES)) as pool:
+        results = list(pool.map(lambda suffix: _wiki_page(name + suffix, name), PAGE_NAMES))
+    for summary, _ in results:  # the plain name first, then the more specific ones
+        if summary:
+            return summary, True
+    return None, all(reached for _, reached in results)
+
+
+def profile(name: str) -> dict:
+    """A photo, fan count and short biography for an artist. Deezer gives the photo, Wikipedia the biography;
+    either can be missing, and what is found is still returned."""
+    name = name.strip()
+
+    def fill():
+        out = {"name": name, "id": None, "picture": None, "fans": None, "albums": None, "bio": None, "bio_url": None, "image": None}
+
+        def deezer():
+            try:
+                found = next((a for a in _data(_get(f"/search/artist?limit=5&q={util.quote_all(name)}")) if _plain(a.get("name")) == _plain(name)), None)
+            except CatalogError:
+                return None, False
+            return found, True
+
+        # the photo and the biography come from different sites: ask both at the same time
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            photo, bio = pool.submit(deezer), pool.submit(_wiki, name)
+            found, photo_complete = photo.result()
+            wiki, wiki_complete = bio.result()
+        if found and (found.get("nb_fan") or 0) >= MIN_FANS:  # a tiny namesake is more likely a different artist
+            out.update(id=found.get("id"), picture=found.get("picture_xl") or found.get("picture_big"), fans=found.get("nb_fan"), albums=found.get("nb_album"))
+        if wiki:
+            out.update(bio=wiki["text"], bio_url=wiki["url"], image=wiki["image"])
+        complete = photo_complete and wiki_complete
+        out["complete"] = complete
+        return out, complete
+
+    return _cached(f"profile:{name.lower()}", fill)
 
 
 def genres() -> dict:
