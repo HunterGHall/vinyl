@@ -2520,6 +2520,8 @@ if (window.ipc) {
   document.body.classList.add('desktop');
   const send = m => window.ipc.postMessage(m);
   document.addEventListener('mousedown', e => {
+    const edge = e.button === 0 && e.target.closest('.rz');
+    if (edge) { send(edge.dataset.win); return; } // dragging the top edge or a top corner resizes
     if (e.button !== 0 || !e.target.closest('[data-win="drag"]')) return;
     send(e.detail === 2 ? 'max' : 'drag'); // double-click toggles maximize
   });

@@ -26,6 +26,8 @@ TITLE = "Vinyl"
 GWL_STYLE, GWLP_WNDPROC = -16, -4
 WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX = 0x00040000, 0x00020000, 0x00010000
 WM_NCCALCSIZE, WM_NCLBUTTONDOWN, HTCAPTION = 0x0083, 0x00A1, 2
+HTTOP, HTTOPLEFT, HTTOPRIGHT = 12, 13, 14
+TOP_EDGES = {"resize-top": HTTOP, "resize-topleft": HTTOPLEFT, "resize-topright": HTTOPRIGHT}
 WM_GETMINMAXINFO = 0x0024
 WM_SIZE, SIZE_RESTORED, SIZE_MAXIMIZED = 0x0005, 0, 2
 SWP_NOMOVE = 0x2
@@ -256,6 +258,11 @@ class Shell:
         if message == "drag":
             user32.ReleaseCapture()
             user32.PostMessageW(self.hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)
+        elif message in TOP_EDGES:
+            # the top edge has no native border (the title bar is the page's), so the page has a strip there
+            if not user32.IsZoomed(self.hwnd):
+                user32.ReleaseCapture()
+                user32.PostMessageW(self.hwnd, WM_NCLBUTTONDOWN, TOP_EDGES[message], 0)
         elif message == "min":
             user32.ShowWindow(self.hwnd, SW_MINIMIZE)
         elif message == "max":

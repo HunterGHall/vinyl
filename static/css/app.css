@@ -466,6 +466,13 @@ body.desktop .winbar{display:flex;position:fixed;top:0;left:0;right:0;height:32p
 body.desktop .shell{margin-top:32px;height:calc(100vh - 32px)}
 body.desktop .stage{top:32px}
 .winbar .drag{flex:1}
+/* thin strips over the top edge: the window has no native border there, so these start the resize */
+.rz{display:none}
+body.desktop:not(.maxed) .rz{display:block;position:fixed;z-index:200}
+.rz-t{top:0;left:8px;right:8px;height:5px;cursor:ns-resize}
+.rz-tl,.rz-tr{top:0;width:8px;height:8px}
+.rz-tl{left:0;cursor:nwse-resize}
+.rz-tr{right:0;cursor:nesw-resize}
 .wincontrols{display:flex}
 .wincontrols button{width:46px;height:32px;display:grid;place-items:center;color:var(--dim)}
 .wincontrols svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1}
