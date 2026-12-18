@@ -155,13 +155,13 @@ function artHTML(t, cls = '') {
   if (!t) return `<div class="art ${cls}"></div>`;
   if (t.cover) return `<div class="art ${cls}"><img class="art-img" src="${esc(t.cover)}" alt="" loading="lazy" decoding="async" onload="this.classList.add('in')" onerror="this.remove()"></div>`;
   const h = hueOf(t);
-  return `<div class="art ${cls}" style="background:linear-gradient(135deg,hsl(${h} 45% 34%),hsl(${(h + 50) % 360} 50% 20%))"><span class="ph">${esc((t.title || '?').trim().charAt(0).toUpperCase())}</span></div>`;
+  return `<div class="art ${cls}" style="background:linear-gradient(135deg,hsl(240 4% ${30 + h % 8}%),hsl(240 4% ${17 + h % 6}%))"><span class="ph">${esc((t.title || '?').trim().charAt(0).toUpperCase())}</span></div>`;
 }
 function mosaicHTML(ids, cls = '') {
   const ts = ids.map(trackOf).filter(Boolean);
   if (!ts.length) return `<div class="art ${cls}"></div>`;
   if (ts.length < 4) return artHTML(ts[0], cls);
-  return `<div class="art ${cls}"><div class="mosaic">${ts.slice(0, 4).map(t => t.cover ? `<div><img class="art-img" src="${esc(t.cover)}" alt="" loading="lazy" decoding="async" onload="this.classList.add('in')" onerror="this.remove()"></div>` : `<div style="background:hsl(${hueOf(t)} 40% 28%)"></div>`).join('')}</div></div>`;
+  return `<div class="art ${cls}"><div class="mosaic">${ts.slice(0, 4).map(t => t.cover ? `<div><img class="art-img" src="${esc(t.cover)}" alt="" loading="lazy" decoding="async" onload="this.classList.add('in')" onerror="this.remove()"></div>` : `<div style="background:hsl(240 4% ${26 + hueOf(t) % 8}%)"></div>`).join('')}</div></div>`;
 }
 new MutationObserver(muts => {
   for (const m of muts) for (const n of m.addedNodes) {
@@ -538,7 +538,7 @@ function renderBarTrack() {
   syncShell();
   const t = P.cur, el = $('#bar-track');
   if (!t) { el.innerHTML = '<div class="disc"><div class="label"></div></div><div class="txt"><div class="empty-note">Nothing playing</div></div>'; return; }
-  const cover = t.cover ? `background-image:url('${esc(t.cover)}')` : `background:hsl(${hueOf(t)} 45% 34%)`;
+  const cover = t.cover ? `background-image:url('${esc(t.cover)}')` : `background:hsl(240 4% ${30 + hueOf(t) % 8}%)`;
   el.innerHTML = `<div class="disc" title="Now playing"><div class="label" style="${cover}"></div></div><div class="txt"><div class="tt">${esc(t.title)}</div><div class="ta">${t.isPv ? `<span class="newtag">DOWNLOADING</span>${esc(t.artist)}` : artistLink(t)}</div></div>${heartBtn(t.id)}`;
 }
 function syncHearts() {
