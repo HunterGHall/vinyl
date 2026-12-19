@@ -543,7 +543,19 @@ function applyNPState() {
   syncRecord(); if (S.np) renderNP();
 }
 
+/* The desktop window shows what is playing in the Windows media overlay, named "Vinyl" (see vinyl/system/smtc.py). */
+let overlayTimer = 0;
+function pushOverlay() {
+  if (!document.body.classList.contains('desktop')) return;
+  clearTimeout(overlayTimer);
+  overlayTimer = setTimeout(() => {
+    const t = P.cur; if (!t) return;
+    api('/api/media/state', { method: 'POST', body: { title: t.title, artist: t.artist, album: t.album || '', cover: t.cover ? new URL(t.cover, location.origin).href : '', playing: !audio.paused, position: audio.currentTime || 0, duration: audio.duration || t.duration || 0 } }).catch(() => { });
+  }, 150);
+}
+['play', 'pause', 'seeked', 'loadedmetadata'].forEach(ev => audio.addEventListener(ev, pushOverlay));
 function mediaSession() {
+  pushOverlay();
   if (!('mediaSession' in navigator) || !P.cur) return;
   const t = P.cur;
   navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, artwork: t.cover ? [{ src: new URL(t.cover, location.origin).href, sizes: '600x600', type: 'image/jpeg' }] : [] });

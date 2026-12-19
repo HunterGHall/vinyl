@@ -19,6 +19,15 @@ def enabled() -> bool:
     return _enabled.is_set()
 
 
+def enable() -> None:
+    """Another source of key presses (the media overlay) is feeding the queue, so the page should poll."""
+    _enabled.set()
+
+
+def push(key: str) -> None:
+    _push(key)
+
+
 def _push(key: str) -> None:
     with _signal:
         _queue.append(key)

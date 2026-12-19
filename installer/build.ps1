@@ -12,6 +12,7 @@ python -m PyInstaller --noconfirm --clean --noconsole --name vinyl `
   --add-data "$root\static;static" `
   --add-data "$root\vinyl\music\aisync_worker.py;vinyl/music" `
   --add-data "$root\installer\vinyl.ico;." `
+  --collect-submodules winrt `
   --exclude-module tkinter --exclude-module cryptography --exclude-module gevent --exclude-module PIL `
   --distpath dist --workpath build --specpath build `
   run.py

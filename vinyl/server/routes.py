@@ -15,7 +15,7 @@ from ..base import store, util
 from ..base.store import lock, paths
 from ..library import importer, tools
 from ..music import aisync, discover, download, lyrics
-from ..system import deps, mediakeys, opener, update
+from ..system import deps, mediakeys, opener, smtc, update
 
 MAX_BODY = 10_000_000
 
@@ -696,6 +696,11 @@ def route(req: Request) -> Response:
             if not mediakeys.enabled():
                 return ok({"enabled": False, "keys": []})
             return ok({"enabled": True, "keys": mediakeys.wait(20)})
+        case ("POST", ["api", "media", "state"]):  # what is playing, for the Windows media overlay
+            b = req.obj()
+            smtc.update(str(b.get("title") or "")[:200], str(b.get("artist") or "")[:200], str(b.get("album") or "")[:200],
+                        str(b.get("cover") or "")[:500], bool(b.get("playing")), float(_number(b.get("position")) or 0), float(_number(b.get("duration")) or 0))
+            return ok({"enabled": smtc.enabled()})
         case ("GET", ["api", "deps"]):
             return ok(deps.status())
         case ("POST", ["api", "deps", "install"]):

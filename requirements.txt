@@ -1,4 +1,11 @@
 pywebview==6.2.1
 pythonnet==3.1.0
+# the Windows media overlay (vinyl/system/smtc.py); without them Vinyl falls back to the web view's own overlay
+winrt-runtime==3.2.1
+winrt-Windows.Foundation==3.2.1
+winrt-Windows.Foundation.Collections==3.2.1
+winrt-Windows.Media==3.2.1
+winrt-Windows.Media.Playback==3.2.1
+winrt-Windows.Storage.Streams==3.2.1
 # building the installer
 pyinstaller==6.22.3

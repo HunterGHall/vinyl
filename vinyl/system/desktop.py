@@ -18,7 +18,7 @@ import webview
 from .. import library
 from ..base import store
 from ..base.store import paths
-from . import mediakeys, thumbbar
+from . import mediakeys, smtc, thumbbar
 
 APP_ID = "HunterGHall.Vinyl"  # must match AppUserModelID in installer/vinyl.iss
 TITLE = "Vinyl"
@@ -341,7 +341,10 @@ def run(port: int) -> None:
     window.events.resized += shell.changed
     window.events.closing += lambda: shell.save_place_ui() if shell.hwnd else None
     # a music player may start playing without a click first (the taskbar and media-key buttons do)
-    os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required")
+    args = "--autoplay-policy=no-user-gesture-required"
+    if smtc.start():  # Vinyl publishes the media overlay itself, named "Vinyl"; keep the web view from adding an "Unknown app" one
+        args += " --disable-features=MediaSessionService,GlobalMediaControls,HardwareMediaKeyHandling"
+    os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args)
     debug_port = os.environ.get("VINYL_DEBUG_PORT", "")
     if debug_port.isdigit():  # testing aid: inspect the window from outside
         webview.settings["REMOTE_DEBUGGING_PORT"] = int(debug_port)
