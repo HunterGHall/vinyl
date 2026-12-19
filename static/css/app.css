@@ -766,3 +766,8 @@ body[data-hype=on] .lyr p.words.cur .w.now::after{text-shadow:0 0 calc(4px + var
 body[data-hype=on] .lyr p.cur:not(.words){text-shadow:0 0 calc(var(--beat,0) * 28px) rgba(255,255,255,.55)}
 .stage.hype-drop .stage-art{animation:hype-shake .6s cubic-bezier(.3,.7,.4,1)}
 @keyframes hype-shake{0%{transform:translate(0,0) scale(1.06)}12%{transform:translate(-7px,4px) scale(1.05)}26%{transform:translate(6px,-5px) scale(1.04)}42%{transform:translate(-4px,3px) scale(1.025)}62%{transform:translate(3px,-2px) scale(1.01)}100%{transform:none}}
+/* the phone remote dialog */
+.modal.phone{max-width:380px;text-align:center}
+.modal.phone .qr{display:block;width:230px;height:230px;margin:14px auto 8px;border-radius:12px;background:#fff;image-rendering:pixelated}
+.qr-url{font:12px/1.4 ui-monospace,Consolas,monospace;color:var(--dim);word-break:break-all;margin:0 6px 6px}
+.modal.phone .note{min-height:1.4em;color:var(--text);font-weight:600;margin:6px 0 10px}
