@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#121214">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Vinyl remote</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="remote.css">
+</head>
+<body>
+<main id="app">
+  <header class="top"><span class="brand">Vinyl</span><span class="dot" id="dot" title="Connection"></span></header>
+
+  <section id="empty" class="empty" hidden>
+    <p class="big">Nothing is playing</p>
+    <p>Play a song in Vinyl on your computer, or start one here with the controls below.</p>
+  </section>
+
+  <section id="deck" hidden>
+    <div class="art" id="art"><div class="art-img" id="art-img"></div></div>
+    <div class="meta"><h1 id="title">—</h1><p id="artist"></p></div>
+    <div class="seek">
+      <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
+      <div class="times"><span id="t-cur">0:00</span><span id="t-dur">0:00</span></div>
+    </div>
+    <div class="ctrls">
+      <button id="shuffle" class="ic" aria-label="Shuffle"><svg viewBox="0 0 24 24"><path d="M16 4h4v4M20 4l-6.500 6.500M4 20l16-16M16 20h4v-4M20 20l-5-5M4 4l5 5"/></svg></button>
+      <button id="prev" class="ic" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5v14M19 5v14l-10-7z" fill="currentColor"/></svg></button>
+      <button id="play" class="play" aria-label="Play or pause"></button>
+      <button id="next" class="ic" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M18 5v14M5 5v14l10-7z" fill="currentColor"/></svg></button>
+      <button id="repeat" class="ic" aria-label="Repeat"><svg viewBox="0 0 24 24"><path d="M4 11V9a3 3 0 0 1 3-3h13M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H4M7 21l-3-3 3-3"/></svg><i id="repeat-one">1</i></button>
+    </div>
+  </section>
+
+  <button id="out" class="out"><span class="out-t">Play on this phone</span><span class="out-s">The sound comes from your phone instead of the computer</span></button>
+
+  <section id="upnext" hidden>
+    <h2>Up next</h2>
+    <ul id="queue"></ul>
+  </section>
+  <p class="foot" id="foot"></p>
+</main>
+<audio id="a" preload="auto" playsinline></audio>
+<script src="remote.js"></script>
+</body>
+</html>
