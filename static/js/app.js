@@ -446,6 +446,7 @@ function scrollableAbove(el) {
 document.addEventListener('wheel', e => {
   if (!smoothOn() || e.ctrlKey || e.shiftKey || e.defaultPrevented || !e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
   const box = scrollableAbove(e.target); if (!box) return;
+  if (box._ease) { cancelAnimationFrame(box._ease); box._ease = 0; }  // the user takes over from an eased lyric scroll
   const max = box.scrollHeight - box.clientHeight;
   const g = glide.get(box) || { to: box.scrollTop, raf: 0 };
   if (!g.raf) g.to = box.scrollTop;
@@ -678,7 +679,7 @@ function renderNP() {
     <div class="np-head">${esc(P.label || 'Now playing')}</div>
     <div class="np-title"><div><div class="tt">${esc(t.title)}</div><div class="np-artist">${t.isPv ? esc(t.artist) + (t.item?.album ? ' · ' + esc(t.item.album) : '') : artistLink(t) + (t.album ? ` · <a href="${albumHref(t)}">${esc(t.album)}</a>` : '')}</div></div>${heartBtn(t.id)}</div>
     ${t.isPv ? `<div class="pv-note">Downloading this song to your library. It starts playing as soon as it is ready.</div>` : ''}
-    ${t.isPv || !S.lyrics ? '' : `<div class="np-sec grow"><h4>Lyrics <button class="lyr-btn" id="ai-btn" data-act="ai-sync" hidden>${ICON.aiStars}</button><button class="lyr-btn" data-act="refresh-lyrics" title="Reload lyrics" aria-label="Reload lyrics">${ICON.reload}</button></h4><div id="lyr" class="lyr plain"><p class="note">Loading lyrics…</p></div></div>`}`;
+    ${t.isPv || !S.lyrics ? '' : `<div class="np-sec grow"><h4>Lyrics <button class="lyr-btn" id="ai-btn" data-act="ai-sync" hidden>${ICON.aiStars}</button><button class="lyr-btn" data-act="refresh-lyrics" title="Reload lyrics" aria-label="Reload lyrics">${ICON.reload}</button></h4><div id="lyr" class="lyr plain"><p class="note">Loading lyrics…</p></div><button class="lyr-jump" id="lyr-jump" data-act="lyr-jump" hidden></button></div>`}`;
   if (!t.isPv && S.lyrics) loadLyrics(t);
 }
 
@@ -698,9 +699,10 @@ async function loadLyrics(t, refresh = false) {
     box.innerHTML = `<p class="note">${msg}</p>`; showAiSyncing(res.ai); return;
   }
   if (res.synced?.length) {
-    lyricLines = res.synced;
+    lyricLines = groupLyrics(res.synced);
     box.className = 'lyr';
     box.innerHTML = lyricLines.map((l, i) => lyricLineHTML(l, i)).join('');
+    box.onscroll = syncJump;
     highlightLyric(audio.currentTime);
     showAiSyncing(res.ai);
   } else {
@@ -710,27 +712,160 @@ async function loadLyrics(t, refresh = false) {
   }
 }
 /* A line is one paragraph; with word times (and Word-by-word lyrics on) each word is its own span so it can light up as it is sung. */
-function lyricLineHTML(l, i) {
-  const tokens = String(l.text || '').split(/\s+/).filter(Boolean);
-  const words = wordsOn() && Array.isArray(l.w) && tokens.length && l.w.length === tokens.length;
-  const inner = words ? tokens.map((tok, k) => `<span class="w" data-t="${l.w[k]}">${esc(tok)}</span>`).join(' ') : (esc(l.text) || '♪');
-  return `<p data-i="${i}" data-t="${l.t}"${words ? ' class="words"' : ''}>${inner}</p>`;
+/* Syllables, for songs timed at Ultra quality (the aligner gives a time for every letter). English has no
+   exact rule, so this splits a word the way it is usually sung: a syllable per vowel sound, a single consonant
+   going with the vowel after it and two with a split between them, "-ing" on its own, a silent final e dropped. */
+const ONSETS = new Set(['bl', 'br', 'cl', 'cr', 'dr', 'fl', 'fr', 'gl', 'gr', 'pl', 'pr', 'sc', 'sk', 'sl', 'sm', 'sn', 'sp', 'st', 'sw', 'tr', 'tw',
+  'th', 'ch', 'sh', 'ph', 'wh', 'kn', 'wr', 'str', 'spr', 'spl', 'scr', 'thr', 'shr', 'chr']);
+const isLetter = ch => /[A-Za-z'’]/.test(ch);
+const letterCount = tok => (tok.match(/[A-Za-z'’]/g) || []).length;
+function syllableStarts(word) {
+  const L = word.toLowerCase().replace(/’/g, "'").replace(/[^a-z']/g, ''), n = L.length;
+  if (n < 3) return [0];
+  const ing = n >= 5 && L.endsWith('ing') ? n - 3 : -1;
+  const vowel = i => 'aeiou'.includes(L[i]) || (L[i] === 'y' && i > 0 && !'aeiou\''.includes(L[i - 1]))
+    || (L[i] === 'w' && i > 0 && 'aeo'.includes(L[i - 1]) && !(i + 1 < n && 'aeiouy'.includes(L[i + 1])));
+  let groups = [];
+  for (let i = 0; i < n;) {
+    if (!vowel(i)) { i++; continue; }
+    const start = i; i++;
+    while (i < n && vowel(i) && i !== ing) i++;
+    groups.push([start, i - 1]);
+  }
+  const last = groups[groups.length - 1];
+  if (groups.length > 1 && last[0] === last[1]) {
+    const e = last[0];
+    const silentE = e === n - 1 && L[e] === 'e' && !(e >= 2 && L[e - 1] === 'l' && !'aeiou'.includes(L[e - 2]));
+    const silentEd = L[e] === 'e' && e === n - 2 && L[n - 1] === 'd' && !'td'.includes(L[e - 1]);
+    const silentEs = L[e] === 'e' && e === n - 2 && L[n - 1] === 's' && !'sxzcgh'.includes(L[e - 1]);
+    if (silentE || silentEd || silentEs) groups.pop();
+  }
+  const starts = [0];
+  for (let g = 0; g + 1 < groups.length; g++) {
+    let a = groups[g][1] + 1; const b = groups[g + 1][0] - 1;
+    while (a <= b && L[a] === "'") a++;  // an apostrophe stays with the syllable before it
+    if (a > b) { starts.push(groups[g + 1][0]); continue; }  // two vowel sounds side by side
+    if (groups[g + 1][0] === ing) { starts.push(ing > a && L[ing - 1] === L[ing - 2] ? ing - 1 : ing); continue; }  // "walk-ing", "run-ning"
+    let from = b;  // the start of the consonants that go with the next vowel
+    for (let len = Math.min(3, b - a + 1); len >= 2; len--) if (ONSETS.has(L.slice(b - len + 1, b + 1))) { from = b - len + 1; break; }
+    if (from === b && groups[g + 1][0] === n - 1 && L[n - 1] === 'e' && L[b] === 'l' && b - 1 >= a) from = b - 1;  // "lit-tle"
+    if (b === a && 'x'.includes(L[a])) from = b + 1;
+    starts.push(Math.min(from, groups[g + 1][0]));
+  }
+  return starts;
+}
+/* Backing vocals: text in (brackets) is shown small under the line it belongs to, like Apple Music, and lights up
+   at its own time, word by word like the main line. A line that is only a bracket, right after a line, joins that line. */
+function splitBackup(line, nextT) {
+  const text = String(line.text || ''), toks = text.split(/\s+/).filter(Boolean);
+  const main = [], subs = [];
+  let run = null, depth = 0;
+  toks.forEach((tok, k) => {
+    if (!run && tok.startsWith('(')) run = { first: k, toks: [] };
+    if (run) {
+      run.toks.push(tok);
+      depth += (tok.match(/\(/g) || []).length - (tok.match(/\)/g) || []).length;
+      if (depth <= 0) { subs.push(run); run = null; depth = 0; }
+    } else main.push(k);
+  });
+  if (run) { main.push(...run.toks.map((_, n) => run.first + n)); }  // never closed: just part of the line
+  const real = Array.isArray(line.w) && line.w.length === toks.length && line.w.every(x => x != null);
+  const raw = real ? line.w : estimateWords(toks, line.t, nextT);
+  // when a word stops being sung: its real times say when it starts, so it ends after about as long as it takes to
+  // sing it (a held note doesn't keep the fill creeping on); estimated times are all spread out, so those run on
+  const unit = k => {
+    const c = real && Array.isArray(line.c?.[k]) && line.c[k].length === letterCount(toks[k]) ? line.c[k] : null;
+    const next = k + 1 < toks.length ? raw[k + 1] : Infinity;
+    const e = !real ? Math.min(next, raw[k] + 1.5) : Math.min(next, c ? c[c.length - 1] + 0.14 : raw[k] + Math.min(1.2, 0.2 + 0.08 * letterCount(toks[k])));
+    return { tok: toks[k], t: raw[k], c, e };
+  };
+  return {
+    t: line.t, tokens: main.map(k => toks[k]), units: main.map(unit), est: !real,
+    subs: subs.map(r => { const units = r.toks.map((_, n) => unit(r.first + n)); return { text: r.toks.join(' '), t: raw[r.first], e: units[units.length - 1].e, units }; }),
+  };
+}
+/* A line without AI word times still gets the word-by-word fill: its words are spread evenly (longer words
+   take longer) across the time the line is sung, which is the gap to the next line, at most 6 seconds. */
+function estimateWords(toks, t, nextT) {
+  const span = Math.max(0.8, Math.min(6, (nextT ?? t + 4) - t)) * 0.85;
+  const weight = toks.map(tok => Math.max(2, tok.replace(/[^\p{L}\p{N}]/gu, '').length));
+  const total = weight.reduce((a, b) => a + b, 0) || 1;
+  let before = 0;
+  return toks.map((_, k) => { const at = t + span * before / total; before += weight[k]; return +at.toFixed(2); });
+}
+const BACKUP_JOIN_SECONDS = 6; // a bracket-only line this soon after a line is that line's backing vocal
+function groupLyrics(lines) {
+  const groups = [];
+  lines.forEach((line, i) => {
+    const g = splitBackup(line, lines[i + 1]?.t);
+    const prev = groups[groups.length - 1];
+    if (!g.tokens.length && g.subs.length && prev?.tokens.length && line.t - prev.t < BACKUP_JOIN_SECONDS) prev.subs.push(...g.subs);
+    else groups.push(g);
+  });
+  return groups;
+}
+/* The words of a line as spans the fill can walk through. A word with syllable times is split into one span per
+   syllable (inside a wrapper that keeps the word together). */
+function unitsHTML(units) {
+  return units.map(u => {
+    const starts = u.c ? syllableStarts(u.tok) : [0];
+    if (starts.length < 2) return `<span class="w" data-t="${u.t}" data-e="${u.e}">${esc(u.tok)}</span>`;
+    const at = []; [...u.tok].forEach((ch, i) => { if (isLetter(ch)) at.push(i); });
+    const cuts = starts.map((st, n) => n ? at[st] : 0).concat(u.tok.length);
+    return `<span class="ww">${starts.map((st, n) => `<span class="w" data-t="${u.c[st]}" data-e="${n + 1 < starts.length ? u.c[starts[n + 1]] : u.e}">${esc(u.tok.slice(cuts[n], cuts[n + 1]))}</span>`).join('')}</span>`;
+  }).join(' ');
+}
+function lyricLineHTML(g, i) {
+  const words = wordsOn();
+  const main = g.tokens.length ? `<span class="main">${words ? unitsHTML(g.units) : esc(g.tokens.join(' '))}</span>` : '';
+  const subs = g.subs.map(x => `<span class="sub${words ? ' words' : ''}" data-t="${x.t}" data-e="${x.e}">${words ? unitsHTML(x.units) : esc(x.text)}</span>`).join('');
+  return `<p data-i="${i}" data-t="${g.t}"${words ? ' class="words"' : ''}>${main + subs || '♪'}</p>`;
 }
 let wordRaf = 0;
+/* Lights the words (or syllables) of one run of spans for the time `c`: the ones before are lit, the one being sung fills. */
+function fillWords(spans, c) {
+  let now = -1;
+  for (let k = 0; k < spans.length; k++) { if (+spans[k].dataset.t <= c) now = k; else break; }
+  spans.forEach((s, k) => { s.classList.toggle('sung', k < now); s.classList.toggle('now', k === now); });
+  if (now < 0) return;
+  const a = +spans[now].dataset.t, e = +spans[now].dataset.e;
+  // the fill goes on until the word is done, then waits for the next one (held notes and gaps don't keep it creeping)
+  spans[now].style.setProperty('--p', Math.max(0, Math.min(1, (c - a) / Math.max(0.12, e - a))).toFixed(3));
+}
+const SUB_LINGER = 0.6; // a backing vocal stays lit this long after its last word
+let tailed = [];
+/* Backing vocals under a line can be sung while the next line (or two) has already begun; those stay lit. */
+function tickSubs(p, c, isCur) {
+  const subs = p._subs || (p._subs = [...p.querySelectorAll('.sub')]);
+  let live = false;
+  subs.forEach(s => {
+    const at = +s.dataset.t - 0.1, next = s.nextElementSibling ? +s.nextElementSibling.dataset.t - 0.1 : Infinity;
+    const on = c >= at && c < Math.min(next, +s.dataset.e + SUB_LINGER);
+    s.classList.toggle('now', on); s.classList.toggle('sung', c >= Math.min(next, +s.dataset.e + SUB_LINGER));
+    if (on) live = true;
+    if (s.classList.contains('words')) fillWords([...(s._w || (s._w = s.querySelectorAll('.w')))], c);
+  });
+  if (!isCur) p.classList.toggle('tail', live);
+  return live;
+}
 function tickWords() {
   wordRaf = 0;
-  const p = $('#lyr')?.children[lyricIdx];
-  if (p?.classList.contains('words')) {
-    const c = audio.currentTime, spans = p._spans || (p._spans = [...p.querySelectorAll('.w')]);
-    let now = -1;
-    for (let k = 0; k < spans.length; k++) { if (+spans[k].dataset.t <= c) now = k; else break; }
-    spans.forEach((s, k) => { s.classList.toggle('sung', k < now); s.classList.toggle('now', k === now); });
-    if (now >= 0) {
-      const a = +spans[now].dataset.t, nextLine = lyricLines[lyricIdx + 1]?.t;
-      const b = now + 1 < spans.length ? +spans[now + 1].dataset.t : Math.min(nextLine ?? a + 1.2, a + 1.5);
-      spans[now].style.setProperty('--p', Math.max(0, Math.min(1, (c - a) / Math.max(0.15, b - a))).toFixed(3));
+  const box = $('#lyr'), c = audio.currentTime;
+  const p = box?.children[lyricIdx];
+  if (p) {
+    tickSubs(p, c, true);
+    if (p.classList.contains('words')) {
+      const main = p.querySelector('.main');
+      if (main) fillWords([...(main._w || (main._w = main.querySelectorAll('.w')))], c);
     }
   }
+  const keep = [];
+  for (let back = 1; back <= 3 && lyricIdx - back >= 0; back++) {
+    const q = box.children[lyricIdx - back];
+    if (q?.querySelector('.sub') && tickSubs(q, c, false)) keep.push(q);
+  }
+  tailed.forEach(q => { if (!keep.includes(q)) q.classList.remove('tail'); });
+  tailed = keep;
   if (!audio.paused && S.np) wordRaf = requestAnimationFrame(tickWords);
 }
 /* AI sync is asked for one song at a time. The button is an icon: its colour and tooltip say
@@ -783,9 +918,50 @@ function awaitAiTiming(t) {
 }
 /* Scrolling the lyrics by hand pauses the auto-follow for a few seconds, so a new line doesn't snatch the view back. */
 let lyricBrowsedAt = 0;
-['wheel', 'touchmove'].forEach(ev => document.addEventListener(ev, e => { if (e.target.closest?.('#lyr')) lyricBrowsedAt = Date.now(); }, { passive: true }));
+['wheel', 'touchmove'].forEach(ev => document.addEventListener(ev, e => { if (e.target.closest?.('#lyr')) { lyricBrowsedAt = Date.now(); const b = $('#lyr'); if (b?._ease) { cancelAnimationFrame(b._ease); b._ease = 0; } } }, { passive: true }));
 document.addEventListener('click', e => { if (e.target.closest?.('#lyr p')) lyricBrowsedAt = 0; }, true); // picking a line goes back to following
 const lyricBrowsing = () => Date.now() - lyricBrowsedAt < 6000;
+/* When the current line is out of view (the user scrolled away), a button offers a way back. */
+let jumpFrame = 0;
+function syncJump() {
+  if (jumpFrame) return;
+  jumpFrame = requestAnimationFrame(() => {
+    jumpFrame = 0;
+    const box = $('#lyr'), btn = $('#lyr-jump'); if (!box || !btn) return;
+    const cur = lyricLines.length && lyricIdx >= 0 ? box.children[lyricIdx] : null;
+    const above = cur && cur.offsetTop + cur.offsetHeight < box.scrollTop + 24;
+    const below = cur && cur.offsetTop > box.scrollTop + box.clientHeight - 24;
+    btn.hidden = !(above || below);
+    if (!btn.hidden) btn.textContent = above ? '↑ Back to current line' : '↓ Back to current line';
+  });
+}
+function stopGlide(box) { // a wheel glide still running would drag the view back to where the wheel was heading
+  const g = glide.get(box);
+  if (g?.raf) { cancelAnimationFrame(g.raf); g.raf = 0; }
+  if (box._ease) { cancelAnimationFrame(box._ease); box._ease = 0; }
+  box.style.scrollBehavior = '';
+}
+/* The lyrics move to a new line with a slow ease in and out, not a jump. A long way (a seek) just goes there. */
+function lyricScrollTo(box, to) {
+  stopGlide(box);
+  const from = box.scrollTop, dist = to - from;
+  if (!smoothOn() || Math.abs(dist) < 2 || Math.abs(dist) > box.clientHeight * 1.2) { box.scrollTop = to; return; }  // (the Smooth scrolling setting decides, not the system animation setting)
+  const dur = Math.min(900, 520 + Math.abs(dist) * 0.9), t0 = performance.now();
+  box.style.scrollBehavior = 'auto';
+  const step = now => {
+    const k = Math.min(1, (now - t0) / dur), e = k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+    box.scrollTop = from + dist * e;
+    if (k < 1) box._ease = requestAnimationFrame(step); else { box._ease = 0; box.style.scrollBehavior = ''; }
+  };
+  box._ease = requestAnimationFrame(step);
+}
+function jumpToLyric() {
+  const box = $('#lyr'); if (!box) return;
+  lyricBrowsedAt = 0; stopGlide(box);
+  const cur = box.children[lyricIdx];
+  box.scrollTop = cur ? cur.offsetTop - box.clientHeight / 2 + cur.clientHeight / 2 : 0;
+  syncJump();
+}
 function highlightLyric(c) {
   if (!lyricLines.length) return;
   if (audio.paused) tickWords(); else if (!wordRaf) wordRaf = requestAnimationFrame(tickWords);
@@ -796,7 +972,8 @@ function highlightLyric(c) {
   const box = $('#lyr'); if (!box) return;
   [...box.children].forEach((p, j) => { p.classList.toggle('cur', j === i); p.classList.toggle('past', j < i); });
   const cur = box.children[i];
-  if (cur && !lyricBrowsing()) box.scrollTop = cur.offsetTop - box.clientHeight / 2 + cur.clientHeight / 2;
+  if (cur && !lyricBrowsing()) lyricScrollTo(box, cur.offsetTop - box.clientHeight / 2 + cur.clientHeight / 2);
+  syncJump();
 }
 
 /* -------------------------------------------------------------- rendering */
@@ -1281,13 +1458,18 @@ function renderSettings() {
       <div class="set-row"><div><b>Volume levelling</b><div class="note">Turns loud songs down so everything plays at a similar volume.</div></div><label class="switch"><input type="checkbox" data-setting="normalize_volume" aria-label="Volume levelling" ${S.settings?.normalize_volume !== false ? 'checked' : ''}><span></span></label></div>
       <div class="set-row"><div><b>Lyrics</b><div class="note">Look up lyrics for your songs and show them in Now Playing.</div></div><label class="switch"><input type="checkbox" data-setting="lyrics_enabled" aria-label="Lyrics" ${S.settings?.lyrics_enabled !== false ? 'checked' : ''}><span></span></label></div>
     </section>
-    <section class="set-card "><header><span class="set-ic">${SET_ICON.ai}</span><div><h2>AI features</h2><div class="sub">Optional, and they run on your own graphics card</div></div></header>
+    <section class="set-card wide ai"><header><span class="set-ic">${SET_ICON.ai}</span><div><h2>AI features</h2><div class="sub">Optional, and they run on your own graphics card</div></div></header>
+      <div class="set-two">
+        <div class="set-col">
       <div class="set-row" id="ai-row"><div><b>AI lyric sync</b><div class="note">Checking…</div></div></div>
       <div class="set-row" id="ai-quality-row" hidden></div>
       <div class="set-row" id="ai-retime-row" hidden></div>
-      <div class="set-row"><div><b>Word-by-word lyrics</b><div class="note">Lights up each word as it is sung. Needs word timing, which AI lyric sync adds the next time you press the star on a song.</div></div><label class="switch"><input type="checkbox" data-pref-flag="words" aria-label="Word-by-word lyrics" ${wordsOn() ? 'checked' : ''}><span></span></label></div>
+        </div>
+        <div class="set-col">
+      <div class="set-row"><div><b>Word-by-word lyrics</b><div class="note">Lights up each word as it is sung. Songs without AI word timing are lit evenly across each line.</div></div><label class="switch"><input type="checkbox" data-pref-flag="words" aria-label="Word-by-word lyrics" ${wordsOn() ? 'checked' : ''}><span></span></label></div>
       <div class="set-row" id="ai-words-row" hidden></div>
-      <div class="set-foot">More AI features will show up here.</div>
+        </div>
+      </div>
     </section>
     <section class="set-card "><header><span class="set-ic">${SET_ICON.folder}</span><div><h2>Your library</h2><div class="sub">Where your files live, and keeping them tidy</div></div></header>
       <div class="set-row"><div><b>Folders</b><div class="note">Your songs, and Vinyl's settings, playlists and history files.</div></div><div class="set-btns"><button class="pill-btn ghost" data-act="open-folder" data-which="library">Songs folder</button><button class="pill-btn ghost" data-act="open-folder" data-which="data">Data folder</button></div></div>
@@ -2630,9 +2812,10 @@ document.addEventListener('click', async e => {
       case 'delete-playlists': wipe('playlists'); return;
       case 'delete-all': wipe('all'); return;
       case 'play-pv': playPv(d.key, actEl); return;
+      case 'lyr-jump': jumpToLyric(); return;
       case 'ai-quality': {
         const level = aiLevels.find(l => l.id === actEl.dataset.val); if (!level || actEl.classList.contains('on')) return;
-        if (!level.downloaded && !await modal({ title: `Use ${level.label} quality?`, text: `Vinyl downloads ${level.download} of AI models first, then switches. It runs in the background and you can keep listening. Songs already timed keep their timing until you re-time them.`, ok: 'Download' })) return;
+        if (!level.downloaded && !await modal({ title: `Use ${level.label} quality?`, text: `Vinyl downloads the AI models first (${level.download}), then switches. It runs in the background and you can keep listening. Songs already timed keep their timing until you re-time them.`, ok: 'Download' })) return;
         try { await api('/api/aisync/quality', { method: 'POST', body: { level: level.id } }); } catch (e) { toast(e.message); }
         refreshAiSync(); return;
       }
