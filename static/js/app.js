@@ -419,6 +419,10 @@ function syncRecord() {
   else AsciiVinyl.stop();
 }
 const wordsOn = () => lsGet('vinyl.words', true) !== false; // word-by-word lyrics
+/* Lyric timing nudge, in milliseconds: sound reaches the speakers a little after the player reports it, more over
+   Bluetooth, so some people need the lyrics to run a bit ahead (+) or behind (-). */
+const lyricOffset = () => (+lsGet('vinyl.lyricOffset', 0) || 0) / 1000;
+const lyricTime = () => audio.currentTime + lyricOffset();
 const concert = () => lsGet('vinyl.concert', false) === true; // Concert mode (off unless asked): the page glow follows the music
 function applyConcert() {
   document.body.dataset.concert = concert() ? 'on' : 'off';
@@ -547,7 +551,7 @@ audio.addEventListener('timeupdate', () => {
   $('#t-cur').textContent = fmt(c); $('#t-dur').textContent = fmt(d);
   if (!seeking && d) { const p = c / d * 1000; $('#seek').value = p; $('#seek').style.setProperty('--p', p / 10 + '%'); }
   if (P.cur && !P.recorded && d && c >= Math.min(30, d / 2)) recordPlay(P.cur);
-  highlightLyric(c);
+  highlightLyric();
   saveStateSoon(4000);
 });
 
@@ -703,7 +707,7 @@ async function loadLyrics(t, refresh = false) {
     box.className = 'lyr';
     box.innerHTML = lyricLines.map((l, i) => lyricLineHTML(l, i)).join('');
     box.onscroll = syncJump;
-    highlightLyric(audio.currentTime);
+    highlightLyric();
     showAiSyncing(res.ai);
   } else {
     box.className = 'lyr plain';
@@ -809,10 +813,10 @@ function groupLyrics(lines) {
 function unitsHTML(units) {
   return units.map(u => {
     const starts = u.c ? syllableStarts(u.tok) : [0];
-    if (starts.length < 2) return `<span class="w" data-t="${u.t}" data-e="${u.e}">${esc(u.tok)}</span>`;
+    if (starts.length < 2) return `<span class="w" data-t="${u.t}" data-e="${u.e}" data-x="${esc(u.tok)}">${esc(u.tok)}</span>`;
     const at = []; [...u.tok].forEach((ch, i) => { if (isLetter(ch)) at.push(i); });
     const cuts = starts.map((st, n) => n ? at[st] : 0).concat(u.tok.length);
-    return `<span class="ww">${starts.map((st, n) => `<span class="w" data-t="${u.c[st]}" data-e="${n + 1 < starts.length ? u.c[starts[n + 1]] : u.e}">${esc(u.tok.slice(cuts[n], cuts[n + 1]))}</span>`).join('')}</span>`;
+    return `<span class="ww">${starts.map((st, n) => `<span class="w" data-t="${u.c[st]}" data-e="${n + 1 < starts.length ? u.c[starts[n + 1]] : u.e}" data-x="${esc(u.tok.slice(cuts[n], cuts[n + 1]))}">${esc(u.tok.slice(cuts[n], cuts[n + 1]))}</span>`).join('')}</span>`;
   }).join(' ');
 }
 function lyricLineHTML(g, i) {
@@ -850,7 +854,8 @@ function tickSubs(p, c, isCur) {
 }
 function tickWords() {
   wordRaf = 0;
-  const box = $('#lyr'), c = audio.currentTime;
+  const box = $('#lyr'), c = lyricTime();
+  if (box && lyricLines.length) setLyricLine(c);
   const p = box?.children[lyricIdx];
   if (p) {
     tickSubs(p, c, true);
@@ -962,9 +967,15 @@ function jumpToLyric() {
   box.scrollTop = cur ? cur.offsetTop - box.clientHeight / 2 + cur.clientHeight / 2 : 0;
   syncJump();
 }
-function highlightLyric(c) {
+function highlightLyric() {
   if (!lyricLines.length) return;
   if (audio.paused) tickWords(); else if (!wordRaf) wordRaf = requestAnimationFrame(tickWords);
+  setLyricLine(lyricTime());
+}
+/* Which line is current. The frame loop does this too, so a new line lands exactly when its words do (the
+   player's own time event only comes a few times a second, which made lines arrive late). */
+function setLyricLine(c) {
+  if (!lyricLines.length) return;
   let lo = 0, hi = lyricLines.length - 1, i = -1;
   while (lo <= hi) { const m = (lo + hi) >> 1; if (lyricLines[m].t <= c + 0.15) { i = m; lo = m + 1; } else hi = m - 1; }
   if (i === lyricIdx) return;
@@ -1456,6 +1467,7 @@ function renderSettings() {
     </section>
     <section class="set-card "><header><span class="set-ic">${SET_ICON.sound}</span><div><h2>Sound and lyrics</h2><div class="sub">How songs sound and what shows while they play</div></div></header>
       <div class="set-row"><div><b>Volume levelling</b><div class="note">Turns loud songs down so everything plays at a similar volume.</div></div><label class="switch"><input type="checkbox" data-setting="normalize_volume" aria-label="Volume levelling" ${S.settings?.normalize_volume !== false ? 'checked' : ''}><span></span></label></div>
+      <div class="set-row"><div><b>Lyrics timing</b><div class="note">If the words come a little early or late (Bluetooth speakers often play behind), nudge them here. + shows the lyrics sooner.</div></div><div class="stepper"><button class="chip" data-act="lyr-offset" data-val="-50" aria-label="Show lyrics later">−</button><button class="chip" id="lyr-offset-val" data-act="lyr-offset" data-val="0" title="Reset">${(+lsGet('vinyl.lyricOffset', 0) || 0) > 0 ? '+' : ''}${+lsGet('vinyl.lyricOffset', 0) || 0} ms</button><button class="chip" data-act="lyr-offset" data-val="50" aria-label="Show lyrics sooner">+</button></div></div>
       <div class="set-row"><div><b>Lyrics</b><div class="note">Look up lyrics for your songs and show them in Now Playing.</div></div><label class="switch"><input type="checkbox" data-setting="lyrics_enabled" aria-label="Lyrics" ${S.settings?.lyrics_enabled !== false ? 'checked' : ''}><span></span></label></div>
     </section>
     <section class="set-card wide ai"><header><span class="set-ic">${SET_ICON.ai}</span><div><h2>AI features</h2><div class="sub">Optional, and they run on your own graphics card</div></div></header>
@@ -2813,6 +2825,12 @@ document.addEventListener('click', async e => {
       case 'delete-all': wipe('all'); return;
       case 'play-pv': playPv(d.key, actEl); return;
       case 'lyr-jump': jumpToLyric(); return;
+      case 'lyr-offset': {
+        const next = actEl.dataset.val === '0' ? 0 : Math.max(-1000, Math.min(1000, (+lsGet('vinyl.lyricOffset', 0) || 0) + +actEl.dataset.val));
+        lsSet('vinyl.lyricOffset', next);
+        const o = $('#lyr-offset-val'); if (o) o.textContent = (next > 0 ? '+' : '') + next + ' ms';
+        highlightLyric(); return;
+      }
       case 'ai-quality': {
         const level = aiLevels.find(l => l.id === actEl.dataset.val); if (!level || actEl.classList.contains('on')) return;
         if (!level.downloaded && !await modal({ title: `Use ${level.label} quality?`, text: `Vinyl downloads the AI models first (${level.download}), then switches. It runs in the background and you can keep listening. Songs already timed keep their timing until you re-time them.`, ok: 'Download' })) return;
@@ -2884,7 +2902,7 @@ document.addEventListener('click', async e => {
     }
   }
   const ext = t.closest('a[data-url]'); if (ext) { e.preventDefault(); openUrl(ext.dataset.url); return; }
-  const lyr = t.closest('.lyr p[data-t]'); if (lyr) { audio.currentTime = +lyr.dataset.t; return; }
+  const lyr = t.closest('.lyr p[data-t]'); if (lyr) { audio.currentTime = Math.max(0, +lyr.dataset.t - lyricOffset()); return; }
   const chip = t.closest('#lib-chips .chip'); if (chip) { S.libFilter = chip.dataset.filter; renderLibrary(); return; }
   const row = t.closest('.row');
   if (row) {
