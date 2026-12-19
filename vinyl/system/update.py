@@ -131,6 +131,20 @@ def install() -> bool:
     return True
 
 
+def launcher_script(pid: int, installer: Path) -> str:
+    """A batch file that waits until Vinyl (process `pid`) has really exited, then starts the installer.
+    Setup checks for running copies of vinyl.exe right when it starts; started straight away it would
+    still find this one, and ask the user to close it."""
+    return (
+        "@echo off\r\n"
+        ":wait\r\n"
+        f'tasklist /FI "PID eq {pid}" /NH 2>nul | findstr /C:" {pid} " >nul\r\n'
+        "if not errorlevel 1 (\r\n  ping -n 2 127.0.0.1 >nul\r\n  goto wait\r\n)\r\n"
+        f'start "" "{installer}" /SILENT /NOCANCEL /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS\r\n'
+        '(goto) 2>nul & del "%~f0"\r\n'
+    )
+
+
 def _download_and_run() -> None:
     info = check()
     if not info["available"]:
@@ -163,7 +177,10 @@ def _download_and_run() -> None:
 
     _set_state(status="launching")
     try:
-        subprocess.Popen([str(path), "/SILENT", "/NOCANCEL", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+        script = directory / "install.cmd"
+        script.write_text(launcher_script(os.getpid(), path), encoding="utf-8")
+        subprocess.Popen(["cmd", "/c", str(script)], close_fds=True, cwd=str(directory),
+                         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
     except OSError as e:
         raise UpdateError(f"Couldn't start the installer: {e}") from None
     # Give the page a moment to show "installing", then get out of the installer's way.
