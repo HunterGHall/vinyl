@@ -6,6 +6,9 @@
    It only runs while a song is playing and Concert mode is on. */
 const Beat = (() => {
   let ctx = null, an = null, bins = null, raf = 0, hooked = false;
+  const listeners = []; // Hype mode listens for hits (a band's burst) and drops (the music suddenly getting much louder)
+  const emit = (type, arg) => { for (const fn of listeners) fn(type, arg); };
+  let fast = 0, slow = 0, lastDrop = 0, palette = ['#ffffff', '#c8c8ff', '#ffc8c8'];
   const set = (name, v) => { for (const id of ['view', 'stage']) document.getElementById(id)?.style.setProperty(name, v); }; // the page and Now Playing share the glow
   // each band: first and last analyser bin (bins are ~86 Hz wide), how fast it fades, its slow average, and its state
   const bands = [
@@ -36,24 +39,34 @@ const Beat = (() => {
       const level = sum / ((b.hi - b.lo + 1) * 255);
       b.last = level;
       b.avg += (level - b.avg) * 0.025;
-      if (level > b.avg * 1.12 + 0.015 && level > b.min && now - b.hits_at > b.gap) { b.peak = 0.75; b.hits_at = now; b.hits++; } // a hit lifts the glow to 3/4, not all the way
+      if (level > b.avg * 1.12 + 0.015 && level > b.min && now - b.hits_at > b.gap) { b.peak = 0.75; b.hits_at = now; b.hits++; emit('hit', bands.indexOf(b)); } // a hit lifts the glow to 3/4, not all the way
       if (b.peak && b.v < b.peak - 0.02) b.v += (b.peak - b.v) * 0.4; // eases up instead of snapping...
       else { b.peak = 0; b.v *= b.fade; } // ...then fades slowly
       const v = Math.round(b.v * 100) / 100;
       if (v !== b.shown) { b.shown = v; set(b.name, v); }
+    }
+    // a drop: the overall loudness jumps well above what it has been for the last few seconds
+    const energy = (bands[0].last * 1.4 + bands[1].last + bands[2].last * 0.6) / 3;
+    fast += (energy - fast) * 0.25; slow += (energy - slow) * 0.012;
+    if (listeners.length) {
+      if (fast > slow * 1.5 + 0.05 && slow > 0.02 && now - lastDrop > 6000) { lastDrop = now; emit('drop'); }
+      emit('frame', { now, bins, bass: bands[0].v, mid: bands[1].v, hi: bands[2].v, energy: fast });
     }
   }
   bands.forEach(b => { b.hits_at = 0; b.peak = 0; });
 
   return {
     level: () => bands.map(b => ({ level: b.last, avg: b.avg, v: b.v, hits: b.hits })), step: frame, // for checking that the analysis sees the music
+    on(fn) { listeners.push(fn); }, palette: () => palette,
     colors(list) { // three css colors, or null for the plain gray glow
+      if (list && list.length) palette = list.slice(0, 3);
       const root = document.documentElement.style;
       ['--glow', '--glow2', '--glow3'].forEach((n, i) => (list && list[i]) ? root.setProperty(n, list[i]) : root.removeProperty(n));
     },
     start(audio) {
       if (!hook(audio)) return;
       if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      fast = slow = 0; lastDrop = performance.now() - 3000; // the averages start empty, so don't call the start of a song a drop
       if (!raf) raf = requestAnimationFrame(frame);
     },
     stop() {
