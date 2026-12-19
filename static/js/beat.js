@@ -5,7 +5,7 @@
    colors to --glow, --glow2 and --glow3; the stylesheet turns them into the fade, on the pages and behind Now Playing.
    It only runs while a song is playing and Concert mode is on. */
 const Beat = (() => {
-  let ctx = null, an = null, bins = null, raf = 0, hooked = false;
+  let ctx = null, an = null, bins = null, raf = 0, hooked = false, out = null, silenced = false;
   const listeners = []; // Hype mode listens for hits (a band's burst) and drops (the music suddenly getting much louder)
   const emit = (type, arg) => { for (const fn of listeners) fn(type, arg); };
   let fast = 0, slow = 0, lastDrop = 0, palette = ['#ffffff', '#c8c8ff', '#ffc8c8'];
@@ -23,7 +23,8 @@ const Beat = (() => {
     try {
       ctx = new (window.AudioContext || window.webkitAudioContext)();
       an = ctx.createAnalyser(); an.fftSize = 512; an.smoothingTimeConstant = 0.3; an.minDecibels = -90; an.maxDecibels = -10; // headroom, so loud sound doesn't flatten out at the top
-      ctx.createMediaElementSource(audio).connect(an); an.connect(ctx.destination);
+      out = ctx.createGain(); out.gain.value = silenced ? 0 : 1; // after the analyser, so the visuals keep moving while the sound is off
+      ctx.createMediaElementSource(audio).connect(an); an.connect(out); out.connect(ctx.destination);
       bins = new Uint8Array(an.frequencyBinCount);
     } catch { an = null; }
     return !!an;
@@ -58,6 +59,8 @@ const Beat = (() => {
   return {
     level: () => bands.map(b => ({ level: b.last, avg: b.avg, v: b.v, hits: b.hits })), step: frame, // for checking that the analysis sees the music
     on(fn) { listeners.push(fn); }, palette: () => palette,
+    // sound off at the speakers (the phone is playing it) without stopping the analysis; false if it isn't hooked in yet
+    silence(flag) { silenced = !!flag; if (out) out.gain.value = silenced ? 0 : 1; return !!out; },
     colors(list) { // three css colors, or null for the plain gray glow
       if (list && list.length) palette = list.slice(0, 3);
       const root = document.documentElement.style;
