@@ -318,6 +318,14 @@ def _serve(port: int) -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
+def browser_args(current: str, ours: str) -> str:
+    """The web view's extra arguments: ours win over any of the same switches already in the environment. A copy of Vinyl
+    started by an older Vinyl (after an update, say) inherits that one's arguments, which must not stop ours applying."""
+    names = {a.split("=")[0] for a in ours.split()}
+    kept = [a for a in current.split() if a.split("=")[0] not in names]
+    return " ".join(kept + ours.split())
+
+
 def run(port: int) -> None:
     if sys.platform != "win32":
         raise RuntimeError("The desktop window needs Windows; use --web elsewhere.")
@@ -344,7 +352,7 @@ def run(port: int) -> None:
     args = "--autoplay-policy=no-user-gesture-required"
     if smtc.start():  # Vinyl publishes the media overlay itself, named "Vinyl"; keep the web view from adding an "Unknown app" one
         args += " --disable-features=MediaSessionService,GlobalMediaControls,HardwareMediaKeyHandling"
-    os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args)
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = browser_args(os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", ""), args)
     debug_port = os.environ.get("VINYL_DEBUG_PORT", "")
     if debug_port.isdigit():  # testing aid: inspect the window from outside
         webview.settings["REMOTE_DEBUGGING_PORT"] = int(debug_port)

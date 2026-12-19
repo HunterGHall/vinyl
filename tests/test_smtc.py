@@ -27,3 +27,13 @@ class OverlayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BrowserArgsTests(unittest.TestCase):
+    def test_ours_replace_inherited_ones_and_others_stay(self):
+        from vinyl.system.desktop import browser_args
+
+        inherited = "--autoplay-policy=no-user-gesture-required --some-other-flag"
+        ours = "--autoplay-policy=no-user-gesture-required --disable-features=MediaSessionService"
+        self.assertEqual(browser_args(inherited, ours), "--some-other-flag " + ours)
+        self.assertEqual(browser_args("", ours), ours)
