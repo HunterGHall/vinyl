@@ -647,7 +647,7 @@ function renderNP() {
 }
 
 async function loadLyrics(t, refresh = false) {
-  lyricFor = t.id; lyricLines = []; lyricIdx = -1;
+  lyricFor = t.id; lyricLines = []; lyricIdx = -1; lyricBrowsedAt = 0;
   let res = !refresh && lyricCache.get(t.id);
   if (!res) {
     try { res = await api(`/api/tracks/${enc(t.id)}/lyrics${refresh ? '?refresh=1' : ''}`); lyricCache.set(t.id, res); }
@@ -738,6 +738,11 @@ function awaitAiTiming(t) {
     if (lyricFor === t.id) loadLyrics(t);
   }, 4000);
 }
+/* Scrolling the lyrics by hand pauses the auto-follow for a few seconds, so a new line doesn't snatch the view back. */
+let lyricBrowsedAt = 0;
+['wheel', 'touchmove'].forEach(ev => document.addEventListener(ev, e => { if (e.target.closest?.('#lyr')) lyricBrowsedAt = Date.now(); }, { passive: true }));
+document.addEventListener('click', e => { if (e.target.closest?.('#lyr p')) lyricBrowsedAt = 0; }, true); // picking a line goes back to following
+const lyricBrowsing = () => Date.now() - lyricBrowsedAt < 6000;
 function highlightLyric(c) {
   if (!lyricLines.length) return;
   if (audio.paused) tickWords(); else if (!wordRaf) wordRaf = requestAnimationFrame(tickWords);
@@ -748,7 +753,7 @@ function highlightLyric(c) {
   const box = $('#lyr'); if (!box) return;
   [...box.children].forEach((p, j) => { p.classList.toggle('cur', j === i); p.classList.toggle('past', j < i); });
   const cur = box.children[i];
-  if (cur) box.scrollTop = cur.offsetTop - box.clientHeight / 2 + cur.clientHeight / 2;
+  if (cur && !lyricBrowsing()) box.scrollTop = cur.offsetTop - box.clientHeight / 2 + cur.clientHeight / 2;
 }
 
 /* -------------------------------------------------------------- rendering */
