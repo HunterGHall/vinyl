@@ -705,12 +705,13 @@ function showAiButton(res) {
   b.disabled = !(['ready', 'failed'].includes(state) || needWords) || res.source === 'ai-estimated';
   const labels = missing
     ? { ready: 'Find lyrics with AI', pending: 'Listening…', nothing: 'AI found no lyrics', failed: 'AI failed. Try again' }
-    : { ready: 'AI sync', pending: 'Syncing…', used: needWords ? 'Add word timing' : 'AI synced', kept: 'AI kept the original timing', failed: 'AI failed. Try again' };
+    : { ready: 'AI sync', pending: 'Syncing…', used: needWords ? 'Add word timing (synced by line)' : res.words ? 'AI synced, word by word' : 'AI synced by line', kept: 'AI kept the original timing', failed: 'AI failed. Try again' };
   const found = { 'ai-found': 'Lyrics found by AI', 'ai-estimated': 'Lyrics found, timing estimated' }[res.source];
   b.title = found || labels[state] || '';
   b.setAttribute('aria-label', b.title);
   b.classList.toggle('busy', state === 'pending');
   b.classList.toggle('done', (state === 'used' && !needWords) || !!found);
+  b.classList.toggle('words', state === 'used' && res.words === true); // a small "W" badge: timed word by word
   b.classList.toggle('failed', state === 'failed');
 }
 async function aiSync(t) {
