@@ -593,6 +593,99 @@ function applyNPState() {
   syncRecord(); if (S.np) { renderNP(); Hype.wake(); }
 }
 
+/* The phone remote: a QR code opens a page on the phone (same Wi-Fi) that controls this player and can play the sound
+   itself. This window stays in charge: it tells the server what is playing, and does what the phone asks (see
+   vinyl/system/remote.py). While the phone plays the sound, this window stays quiet but keeps going, so its time,
+   lyrics and visuals keep working. */
+const remote = { on: false, phones: 0, output: false, v: -1, loop: false, timer: 0 };
+function applyRemote(s) {
+  if (!s) return;
+  remote.on = !!s.enabled; remote.phones = s.phones || 0;
+  $('#b-phone')?.classList.toggle('on', remote.on);
+  const out = remote.on && !!s.output;
+  if (out !== remote.output) { remote.output = out; const hooked = Beat.silence(out); audio.muted = out && !hooked; if (out) toast('Playing on your phone'); }
+  if (remote.on && !remote.loop) remoteLoop();
+}
+function pushRemote() {
+  if (!remote.on) return;
+  clearTimeout(remote.timer);
+  remote.timer = setTimeout(async () => {
+    const t = P.cur;
+    const body = t && !t.isPv ? {
+      id: t.id, title: t.title, artist: t.artist, album: t.album || '', cover: t.cover || '', duration: audio.duration || t.duration || 0,
+      position: audio.currentTime || 0, playing: !audio.paused, shuffle: P.shuffle, repeat: P.repeat,
+      queue: [...P.userQ, ...P.order.slice(P.pos + 1)].slice(0, 25).map(trackOf).filter(Boolean).map(x => ({ id: x.id, title: x.title, artist: x.artist, cover: x.cover || '' })),
+    } : {};
+    try { applyRemote(await api('/api/remote/state', { method: 'POST', body })); } catch { /* the server is gone */ }
+  }, 120);
+}
+['play', 'pause', 'seeked', 'loadedmetadata'].forEach(ev => audio.addEventListener(ev, pushRemote));
+setInterval(pushRemote, 4000); // also keeps the phone's idea of the position honest
+function jumpTo(id) {
+  const q = P.userQ.indexOf(id);
+  if (q >= 0) { P.userQ.splice(0, q + 1); loadTrack(id, true); return; }
+  const i = P.order.indexOf(id);
+  if (i >= 0) { P.pos = i; loadTrack(id, true); }
+}
+function remoteCmd(c) {
+  switch (c.cmd) {
+    case 'play': audio.play().catch(() => { }); break;
+    case 'pause': audio.pause(); break;
+    case 'toggle': togglePlay(); break;
+    case 'next': next(false); break;
+    case 'prev': prev(); break;
+    case 'seek': if (Number.isFinite(+c.to) && audio.duration) audio.currentTime = Math.max(0, Math.min(audio.duration, +c.to)); break;
+    case 'shuffle': toggleShuffle(); break;
+    case 'repeat': cycleRepeat(); break;
+    case 'jump': if (typeof c.id === 'string') jumpTo(c.id); break;
+    case 'like': if (P.cur && !P.cur.isPv) toggleLike(P.cur.id); break;
+  }
+  pushRemote();
+}
+async function remoteLoop() {
+  if (remote.loop) return;
+  remote.loop = true;
+  let errors = 0;
+  while (remote.on) {
+    try {
+      const r = await api(`/api/remote/poll?v=${remote.v}`);
+      errors = 0; remote.v = r.version;
+      applyRemote(r);
+      for (const c of r.cmds || []) remoteCmd(c);
+    } catch { if (++errors >= 5) break; await new Promise(res => setTimeout(res, 2000)); }
+  }
+  remote.loop = false;
+}
+async function phoneDialog() {
+  let s;
+  try { s = await api('/api/remote', { method: 'POST', body: { enabled: true } }); } catch (e) { toast(e.message); return; }
+  applyRemote(s); pushRemote();
+  const w = $('#modal');
+  w.innerHTML = `<div class="modal phone" role="dialog" aria-modal="true" aria-label="Phone remote"><h3>Control Vinyl from your phone</h3>
+    <p>Scan this with your phone's camera. Your phone and this computer need to be on the same Wi-Fi. The first time, Windows may ask to allow Vinyl on the network: choose Private networks.</p>
+    <img class="qr" alt="QR code for the phone remote" src="/api/remote/qr.svg?t=${Date.now()}">
+    <div class="qr-url" id="ph-url">${esc(s.url)}</div>
+    <p class="note" id="ph-status"></p>
+    <div class="btns"><button class="chip" data-c="stop">Stop sharing</button><button class="chip" data-c="reset">New code</button><button class="pill-btn" data-c="">Done</button></div></div>`;
+  w.hidden = false;
+  const status = () => { $('#ph-status').textContent = !remote.on ? '' : remote.output ? 'Playing on your phone' : remote.phones ? `${remote.phones} phone${remote.phones > 1 ? 's' : ''} connected` : 'Waiting for a phone to scan…'; };
+  status();
+  const timer = setInterval(async () => { try { applyRemote(await api('/api/remote')); status(); } catch { } }, 1500);
+  const close = () => { clearInterval(timer); w.hidden = true; w.innerHTML = ''; modal.close = null; };
+  modal.close = close;
+  w.onclick = async e => {
+    const b = e.target.closest('[data-c]');
+    if (e.target === w || (b && b.dataset.c === '')) { close(); return; }
+    if (!b) return;
+    if (b.dataset.c === 'stop') { try { applyRemote(await api('/api/remote', { method: 'POST', body: { enabled: false } })); } catch { } close(); toast('Phone sharing stopped'); }
+    if (b.dataset.c === 'reset') {
+      try { s = await api('/api/remote/reset', { method: 'POST' }); applyRemote(s); $('.qr', w).src = `/api/remote/qr.svg?t=${Date.now()}`; $('#ph-url').textContent = s.url; pushRemote(); } catch (err) { toast(err.message); }
+    }
+  };
+}
+$('#b-phone').onclick = phoneDialog;
+api('/api/remote').then(applyRemote).catch(() => { }); // sharing may already be on (the page was reloaded)
+
 /* The desktop window shows what is playing in the Windows media overlay, named "Vinyl" (see vinyl/system/smtc.py). */
 let overlayTimer = 0;
 function pushOverlay() {
