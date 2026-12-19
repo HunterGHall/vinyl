@@ -752,3 +752,17 @@ body[data-smooth=off] .lyr{scroll-behavior:auto}
 .stepper{display:flex;gap:6px;align-items:center}
 .stepper .chip{min-width:38px;text-align:center}
 #lyr-offset-val{min-width:74px;font-variant-numeric:tabular-nums}
+/* Hype mode: the canvas sits under the record and lyrics; the lyrics and record pulse with the bass (--beat) */
+#hype{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;display:none}
+body[data-hype=on] #hype{display:block}
+.stage-art,.stage-info{position:relative;z-index:1}
+.hype-btn{position:absolute;top:18px;right:70px;width:38px;height:38px;border-radius:50%;background:rgba(255,255,255,.1);display:grid;place-items:center;z-index:2;color:var(--dim)}
+.hype-btn svg{width:18px;height:18px}
+.hype-btn:hover{background:rgba(255,255,255,.2);color:var(--text)}
+.hype-btn.on{background:var(--text);color:var(--bg)}
+body[data-hype=on] .rv{transform:scale(calc(1 + var(--beat,0) * .045));transition:transform .09s linear}
+body[data-hype=on] .lyr p.cur{transform:scale(calc(1.02 + var(--beat,0) * .05));transition:color .5s,transform .09s linear}
+body[data-hype=on] .lyr p.words.cur .w.now::after{text-shadow:0 0 calc(4px + var(--beat,0) * 26px) rgba(255,255,255,.8)}
+body[data-hype=on] .lyr p.cur:not(.words){text-shadow:0 0 calc(var(--beat,0) * 28px) rgba(255,255,255,.55)}
+.stage.hype-drop .stage-art{animation:hype-shake .6s cubic-bezier(.3,.7,.4,1)}
+@keyframes hype-shake{0%{transform:translate(0,0) scale(1.06)}12%{transform:translate(-7px,4px) scale(1.05)}26%{transform:translate(6px,-5px) scale(1.04)}42%{transform:translate(-4px,3px) scale(1.025)}62%{transform:translate(3px,-2px) scale(1.01)}100%{transform:none}}
