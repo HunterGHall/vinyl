@@ -12,11 +12,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .. import library
-from ..base import store, util
+from ..base import qr, store, util
 from ..base.store import lock, paths
 from ..library import importer, tools
 from ..music import aisync, discover, download, lyrics
-from ..system import deps, discord, mediakeys, opener, smtc, update
+from ..system import deps, discord, mediakeys, opener, remote, smtc, update
 
 MAX_BODY = 10_000_000
 
@@ -720,6 +720,28 @@ def route(req: Request) -> Response:
                 "title": str(b.get("title") or "")[:200], "artist": str(b.get("artist") or "")[:200], "album": str(b.get("album") or "")[:200],
                 "playing": bool(b.get("playing")), "position": float(_number(b.get("position")) or 0), "duration": float(_number(b.get("duration")) or 0)})
             return ok({"enabled": smtc.enabled()})
+        # ---- the phone remote (this computer's window only) ----
+        case ("GET", ["api", "remote"]):
+            return ok(remote.status())
+        case ("POST", ["api", "remote"]):
+            if req.obj().get("enabled") is True:
+                remote.start(make_remote_server)
+            else:
+                remote.stop()
+            return ok(remote.status())
+        case ("POST", ["api", "remote", "reset"]):  # a new secret: phones that had the old one are out
+            remote.stop()
+            remote.start(make_remote_server)
+            return ok(remote.status())
+        case ("GET", ["api", "remote", "qr.svg"]):
+            address = remote.url()
+            if not address:
+                return not_found()
+            return Response(200, qr.svg(address).encode(), {"Content-Type": "image/svg+xml", "Cache-Control": "no-store"})
+        case ("POST", ["api", "remote", "state"]):
+            return ok(remote.push_state(req.obj()))
+        case ("GET", ["api", "remote", "poll"]):
+            return ok(remote.wait_commands(int(_number(req.param("v")) or -1), 20))
         case ("GET", ["api", "discord"]):
             settings = library.load_settings()
             discord.configure(settings["discord_presence"], settings["discord_app_id"])
@@ -758,6 +780,8 @@ def route(req: Request) -> Response:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 120
+    uploads = True  # the phone remote's server takes no uploads
+    router = staticmethod(route)
 
     def log_message(self, *args):  # requests are not logged
         pass
@@ -778,7 +802,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = 0
         try:
-            if self.command == "POST" and path == "/api/upload":
+            if self.command == "POST" and path == "/api/upload" and self.uploads:
                 # a song from the user's computer can be large: stream it to disk
                 remaining = [length]
                 name = util.unquote(Request("POST", path, query, self.headers, b"").param("name") or "")
@@ -792,7 +816,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = self.rfile.read(min(length, MAX_BODY)) if length else b""
                 if length > MAX_BODY:
                     self.close_connection = True
-                response = route(Request(self.command, path, query, self.headers, body))
+                response = self.router(Request(self.command, path, query, self.headers, body))
         except Exception as e:  # one bad request must not take the app down
             store.error(f"Handler failed for {path}: {type(e).__name__}: {e}")
             self.close_connection = True
@@ -863,3 +887,45 @@ class Server(ThreadingHTTPServer):
 
 def make_server(port: int) -> Server:
     return Server(("127.0.0.1", port), Handler)
+
+
+# ---------------- the phone remote ----------------
+
+REMOTE_FILES = {"remote.js": "js/remote.js", "remote.css": "css/remote.css", "icon.png": "favicon.png"}
+
+
+def remote_route(req: Request) -> Response:
+    """What a phone may ask for: only under /r/<secret>/, and only the remote page, the state, commands, songs and covers."""
+    segments = req.path.lstrip("/").split("/")
+    if len(segments) < 2 or segments[0] != "r" or not remote.token_ok(segments[1]):
+        return not_found()
+    rest = segments[2:]
+    p = paths()
+    match (req.method, rest):
+        case ("GET", [""]):
+            return static_response("remote.html", req.headers.get("If-None-Match"))
+        case ("GET", [name]) if name in REMOTE_FILES:
+            return static_response(REMOTE_FILES[name], req.headers.get("If-None-Match"))
+        case ("GET", ["state"]):
+            phone = (req.param("c") or "phone")[:40]
+            state = remote.phone_state(phone, req.param("out") == "1")
+            return Response(200, json.dumps(state).encode(), {"Content-Type": "application/json", "Cache-Control": "no-store"})
+        case ("POST", ["cmd"]):
+            body = req.obj()
+            return ok({"ok": remote.send_command({k: body[k] for k in ("cmd", "to", "id") if k in body})})
+        case ("GET", ["audio", name]):
+            file = library.safe_track_path(name)
+            return serve_file(file, req.headers.get("Range"), CACHE_REVALIDATE) if file else not_found()
+        case ("GET", ["cover", *name]):
+            file = under(p.covers, name)
+            return serve_file(file, None, CACHE_FOREVER) if file else not_found()
+    return not_found()
+
+
+class RemoteHandler(Handler):
+    uploads = False
+    router = staticmethod(remote_route)
+
+
+def make_remote_server(host: str, port: int) -> Server:
+    return Server((host, port), RemoteHandler)
