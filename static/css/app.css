@@ -321,10 +321,13 @@ body.playing .row.now:hover .num svg.pa{display:block}
 .lyr p.words.cur{color:rgba(255,255,255,.38)}
 /* Each word is its own box with generous room above and below (cancelled out by the negative margins, so the layout
    doesn't change), so the fill - which is clipped to the text - can never cut off the tail of a g, y or p. */
-.lyr p.words .w{display:inline-block;padding:.2em 0 .4em;margin:-.2em 0 -.4em}
+.lyr p.words .w{position:relative}
 .lyr p.words.cur .w,.lyr p.words.tail .sub .w{transition:color .15s}
 .lyr p.words.cur .w.sung,.lyr p.words.tail .sub .w.sung{color:#fff}
-.lyr p.words.cur .w.now,.lyr p.words.tail .sub .w.now{--p:0;color:transparent;background:linear-gradient(90deg,#fff calc(var(--p) * 100%),rgba(255,255,255,.38) calc(var(--p) * 100%));-webkit-background-clip:text;background-clip:text}
+/* The word being sung: a white copy of it sits on top and is revealed from the left. A clip-path (which is
+   allowed to reach well past the box) does the revealing, so the tail of a g, y or p is never cut off. */
+.lyr p.words.cur .w.now::after,.lyr p.words.tail .sub .w.now::after{content:attr(data-x);position:absolute;left:0;top:0;line-height:normal;white-space:pre;color:#fff;pointer-events:none;
+  clip-path:inset(-.5em calc((1 - var(--p, 0)) * 100%) -.5em -.1em)}
 .lyr.plain{mask-image:none;padding:12px 0}
 .lyr.plain p{font:500 16px/1.55 var(--font);color:rgba(255,255,255,.85);cursor:default;padding:1px 0}
 
@@ -711,7 +714,7 @@ body.playing
   .lyr p.cur{color:#1d1d1f}
   .lyr p.words.cur{color:rgba(0,0,0,.35)}
   .lyr p.words.cur .w.sung,.lyr p.words.tail .sub .w.sung{color:#1d1d1f}
-  .lyr p.words.cur .w.now,.lyr p.words.tail .sub .w.now{background:linear-gradient(90deg,#1d1d1f calc(var(--p) * 100%),rgba(0,0,0,.35) calc(var(--p) * 100%));-webkit-background-clip:text;background-clip:text}
+  .lyr p.words.cur .w.now::after,.lyr p.words.tail .sub .w.now::after{color:#1d1d1f}
   .lyr.plain p{color:rgba(0,0,0,.85)}
   .pv-note{background:rgba(0,0,0,.06)}
   .platter{box-shadow:0 30px 70px rgba(0,0,0,.28),inset 0 0 0 1px rgba(255,255,255,.06)}
@@ -746,3 +749,6 @@ body[data-smooth=off] .lyr{scroll-behavior:auto}
 @media (prefers-color-scheme:light){
   .lyr p.cur .sub.words.now,.lyr p.cur .sub.words.sung,.lyr p.tail .sub.words.now,.lyr p.tail .sub.words.sung{color:rgba(0,0,0,.4)}
 }
+.stepper{display:flex;gap:6px;align-items:center}
+.stepper .chip{min-width:38px;text-align:center}
+#lyr-offset-val{min-width:74px;font-variant-numeric:tabular-nums}
