@@ -21,6 +21,7 @@ async function api(path, opts = {}) {
 /* section icons for the Settings cards */
 const SET_ICON = {
   np: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.6"/></svg>',
+  discord: '<svg viewBox="0 0 24 24"><path d="M7 7.5c3-1.4 7-1.4 10 0M7 16.5c3 1.4 7 1.4 10 0M7 7.5 4.5 16l3 2 1-1.5M17 7.5 19.5 16l-3 2-1-1.5"/><circle cx="9.5" cy="12" r="1"/><circle cx="14.5" cy="12" r="1"/></svg>',
   sound: '<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>',
   folder: '<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>',
   update: '<svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 0 1-13 5.1M4.5 12a7.5 7.5 0 0 1 13-5.1M17.5 3.5v3.6h-3.6M6.5 20.5v-3.6h3.6"/></svg>',
@@ -595,7 +596,7 @@ function applyNPState() {
 /* The desktop window shows what is playing in the Windows media overlay, named "Vinyl" (see vinyl/system/smtc.py). */
 let overlayTimer = 0;
 function pushOverlay() {
-  if (!document.body.classList.contains('desktop')) return;
+  if (!document.body.classList.contains('desktop') && !S.settings?.discord_presence) return; // (the Discord status also needs it, in a browser)
   clearTimeout(overlayTimer);
   overlayTimer = setTimeout(() => {
     const t = P.cur; if (!t) return;
@@ -948,6 +949,7 @@ function syncJump() {
 }
 function stopGlide(box) { // a wheel glide still running would drag the view back to where the wheel was heading
   const g = glide.get(box);
+  if (g) g.to = box.scrollTop;
   if (g?.raf) { cancelAnimationFrame(g.raf); g.raf = 0; }
   if (box._ease) { cancelAnimationFrame(box._ease); box._ease = 0; }
   box.style.scrollBehavior = '';
@@ -1450,12 +1452,20 @@ document.addEventListener('change', async e => {
   if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; if (flag.dataset.prefFlag === 'concert' || flag.dataset.prefFlag === 'hype') applyConcert(); if (flag.dataset.prefFlag === 'smooth') applySmooth(); if (flag.dataset.prefFlag === 'words' && P.cur && !P.cur.isPv && S.lyrics) loadLyrics(P.cur); return; }
   const pref = e.target.closest?.('select[data-pref]');
   if (pref) { lsSet('vinyl.' + pref.dataset.pref, pref.value); syncRecord(); return; }
+  const did = e.target.closest?.('input[data-discord-id]');
+  if (did) {
+    const v = did.value.trim().replace(/\s+/g, '');
+    if (v && !/^\d{15,25}$/.test(v)) { toast('That is not a Discord application ID (it is 17 to 19 digits).'); return; }
+    try { S.settings = await api('/api/settings', { method: 'POST', body: { discord_app_id: v } }); } catch (err) { toast(err.message); return; }
+    pushOverlay(); setTimeout(refreshDiscord, 800); return;
+  }
   const el = e.target.closest?.('input[data-setting]'); if (!el) return;
   const key = el.dataset.setting, val = el.checked;
   try { S.settings = await api('/api/settings', { method: 'POST', body: { [key]: val } }); }
   catch (err) { el.checked = !val; toast(err.message); return; }
   if (key === 'lyrics_enabled') { lyricCache.clear(); if (S.lyrics && P.cur && !P.cur.isPv) loadLyrics(P.cur); }
   if (key === 'normalize_volume') applyVolume();
+  if (key === 'discord_presence') { pushOverlay(); setTimeout(refreshDiscord, 800); }
   if (key === 'ai_sync') { lyricCache.clear(); if (S.lyrics && P.cur && !P.cur.isPv) loadLyrics(P.cur); refreshAiSync(); }
 });
 
@@ -1476,6 +1486,11 @@ function renderSettings() {
       <div class="set-row"><div><b>Volume levelling</b><div class="note">Turns loud songs down so everything plays at a similar volume.</div></div><label class="switch"><input type="checkbox" data-setting="normalize_volume" aria-label="Volume levelling" ${S.settings?.normalize_volume !== false ? 'checked' : ''}><span></span></label></div>
       <div class="set-row"><div><b>Lyrics timing</b><div class="note">If the words come a little early or late (Bluetooth speakers often play behind), nudge them here. + shows the lyrics sooner.</div></div><div class="stepper"><button class="chip" data-act="lyr-offset" data-val="-50" aria-label="Show lyrics later">−</button><button class="chip" id="lyr-offset-val" data-act="lyr-offset" data-val="0" title="Reset">${(+lsGet('vinyl.lyricOffset', 0) || 0) > 0 ? '+' : ''}${+lsGet('vinyl.lyricOffset', 0) || 0} ms</button><button class="chip" data-act="lyr-offset" data-val="50" aria-label="Show lyrics sooner">+</button></div></div>
       <div class="set-row"><div><b>Lyrics</b><div class="note">Look up lyrics for your songs and show them in Now Playing.</div></div><label class="switch"><input type="checkbox" data-setting="lyrics_enabled" aria-label="Lyrics" ${S.settings?.lyrics_enabled !== false ? 'checked' : ''}><span></span></label></div>
+    </section>
+    <section class="set-card "><header><span class="set-ic">${SET_ICON.discord}</span><div><h2>Discord</h2><div class="sub">Show what you're listening to</div></div></header>
+      <div class="set-row"><div><b>Discord status</b><div class="note">Shows "Listening to" with the song, artist, album cover and a progress bar on your Discord profile. Anyone who can see your profile can see it. Needs the Discord app running on this computer.</div></div><label class="switch"><input type="checkbox" data-setting="discord_presence" aria-label="Discord status" ${S.settings?.discord_presence ? 'checked' : ''}><span></span></label></div>
+      <div class="set-row"><div><b>Application ID</b><div class="note">Discord needs a free "application" to name the status. At discord.com/developers/applications choose New Application, name it Vinyl (that name appears in the status), then copy its Application ID here.</div><input class="field" id="discord-id" data-discord-id inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="e.g. 1234567890123456789" value="${esc(S.settings?.discord_app_id || '')}"></div></div>
+      <div class="set-row" id="discord-row"><div><b>Status</b><div class="note" id="discord-note">Checking…</div></div></div>
     </section>
     <section class="set-card wide ai"><header><span class="set-ic">${SET_ICON.ai}</span><div><h2>AI features</h2><div class="sub">Optional, and they run on your own graphics card</div></div></header>
       <div class="set-two">
@@ -1505,8 +1520,16 @@ function renderSettings() {
     </section>
     </div>`;
   $('#view').style.setProperty('--hue', '#1a120d');
-  refreshAiSync();
+  refreshAiSync(); refreshDiscord();
   api('/api/update/status').then(st => { const el = $('#upd-ver'); if (el) el.textContent = `Vinyl ${st.current}${S.update ? (S.update.available ? ` · ${S.update.latest} is available` : ' · up to date') : ''}`; }).catch(() => { });
+}
+/* Discord status: whether the Discord app was reached, and what to fix when it wasn't. */
+async function refreshDiscord() {
+  const note = $('#discord-note'); if (!note) return;
+  try {
+    const d = await api('/api/discord');
+    note.textContent = !d.enabled ? 'Off' : d.connected ? 'Connected. Your profile shows what is playing.' : d.error || 'Trying to reach Discord…';
+  } catch { note.textContent = 'Unavailable'; }
 }
 /* The optional AI lyric timing add-on: offered, installing, or switched on and off. */
 let aiLevels = [];
@@ -2643,7 +2666,8 @@ window.addEventListener('hashchange', () => renderRoute(false));
 function renderRoute(keepScroll) {
   route = parseHash();
   S.lists = {};
-  const view = $('#view'), top = keepScroll ? view.scrollTop : 0;
+  const view = $('#view'); stopGlide(view); // a wheel glide still running would carry the new page to where the old one was heading
+  const top = keepScroll ? view.scrollTop : 0;
   if (route.name !== 'search') { S.q = ''; $('#q').value = ''; }
   $$('.tab').forEach(a => a.classList.toggle('on', a.dataset.nav === route.name || (route.name === 'genre' || route.name === 'dz') && a.dataset.nav === 'discover'));
   shelfN = 0;
@@ -2667,7 +2691,7 @@ function renderRoute(keepScroll) {
     case 'genre': renderGenre(route.arg); break;
     case 'dz': renderDz(route.arg); break;
   }
-  view.scrollTop = top;
+  stopGlide(view); view.scrollTop = top;
   $('#b-queue').classList.toggle('on', route.name === 'queue');
   renderLibrary(); markNow(); onScroll(); updateSelBar();
   document.title = 'Vinyl';
