@@ -491,6 +491,8 @@ def discovery(what: str, req: Request) -> Response:
             return ok(discover.similar(req.text_param("artist").strip()[:80], _int(number("n"), 6), _int(number("per"), 2)))
         if what == "artist":
             return ok(discover.artist(_int(number("id"), 0)))
+        if what == "album":
+            return ok(discover.album(req.text_param("artist")[:80], req.text_param("name")[:120]))
         if what == "profile":
             return ok(discover.profile(req.text_param("artist")[:80]))
         if what == "genres":

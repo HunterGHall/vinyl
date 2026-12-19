@@ -55,3 +55,28 @@ class ProfileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AlbumTests(unittest.TestCase):
+    def run_album(self, search, tracks, artist="Camila Cabello", name="Camila"):
+        def fake(url, timeout=15, retries=1):
+            if "/search/album" in url:
+                return json.dumps({"data": search})
+            return json.dumps({"data": tracks})
+
+        with mock.patch.object(util, "http_get_text", fake), mock.patch("vinyl.music.download.catalog_in_library", return_value=False):
+            discover._cache.clear()
+            return discover.album(artist, name)
+
+    def test_lists_the_albums_songs_without_downloading(self):
+        alb = {"id": 5, "title": "Camila", "artist": {"name": "Camila Cabello"}, "cover_xl": "x"}
+        songs = [{"id": 1, "title": "Never Be the Same", "duration": 227, "preview": "p", "artist": {"name": "Camila Cabello"}}]
+        res = self.run_album([alb], songs)
+        self.assertTrue(res["found"])
+        self.assertEqual([t["title"] for t in res["tracks"]], ["Never Be the Same"])
+        self.assertEqual(res["tracks"][0]["album"], "Camila")
+        self.assertEqual(res["tracks"][0]["because"], "")
+
+    def test_ignores_an_album_by_someone_else(self):
+        other = {"id": 9, "title": "Camila", "artist": {"name": "Somebody Else"}}
+        self.assertFalse(self.run_album([other], [])["found"])

@@ -157,6 +157,35 @@ def artist(ident: int) -> dict:
     return _cached(f"artist:{ident}", fill)
 
 
+def _plain_name(s) -> str:
+    return re.sub(r"[^a-z0-9]", "", re.sub(r"[\(\[][^\)\]]*[\)\]]", "", str(s or "").lower()))
+
+
+def album(artist_name: str, name: str) -> dict:
+    """Every song on an album, as catalog items (nothing is downloaded). `found` is false when Deezer has no match."""
+
+    def fill():
+        q = util.quote_all(f'artist:"{artist_name}" album:"{name}"')
+        found = _data(_get(f"/search/album?limit=8&q={q}"))
+        want, who = _plain_name(name), _plain_name(artist_name)
+        best = None
+        for a in found:  # same album name by the same artist; a deluxe edition still counts
+            title, by = _plain_name(a.get("title")), _plain_name((a.get("artist") or {}).get("name"))
+            if title and (title == want or title.startswith(want) or want.startswith(title)) and (by == who or who in by or by in who):
+                if best is None or title == want:
+                    best = a
+                if title == want:
+                    break
+        if not best or not isinstance(best.get("id"), int):
+            return {"found": False, "tracks": []}, True
+        tracks = _data(_get(f"/album/{best['id']}/tracks?limit=100"))
+        cover = {k: best.get(k) for k in ("title", "cover_medium", "cover_big", "cover_xl")}
+        items = _items({"data": [{**t, "album": cover, "artist": t.get("artist") or best.get("artist")} for t in tracks]}, "")
+        return {"found": True, "album": {"id": best["id"], "title": best.get("title"), "cover": best.get("cover_xl") or best.get("cover_big")}, "tracks": items}, True
+
+    return _cached(f"album:{_plain_name(artist_name)}:{_plain_name(name)}", fill)
+
+
 WIKI = "https://en.wikipedia.org/api/rest_v1/page/summary/"
 MUSIC_WORDS = re.compile(r"\b(singer|songwriter|rapper|musician|band|duo|trio|group|producer|dj|composer|vocalist|instrumentalist|rock|pop|hip hop)\b", re.I)
 PAGE_NAMES = ("", " (band)", " (musician)", " (singer)", " (rapper)", " (group)", " (duo)", " (singer-songwriter)")

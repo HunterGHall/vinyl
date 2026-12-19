@@ -1263,8 +1263,24 @@ function renderAlbum(key) {
   if (!a) { $('#view').innerHTML = `<div class="empty"><b>Album not found</b></div>`; return; }
   const ids = sourceIds('album:' + key);
   $('#view').innerHTML = `${heroHTML({ kind: 'Album', title: a.name, art: albumArt(a), meta: `<a href="#/artist/${enc(a.artist)}"><b>${esc(a.artist)}</b></a> · ${plural(ids.length, 'song')} · ${fmtLong(totalDur(ids))}` })}
-    ${actionsHTML('album:' + key)}${trackRows(ids, { album: false })}`;
+    ${actionsHTML('album:' + key)}${trackRows(ids, { album: false })}<div id="album-more"></div>`;
   tint(ids);
+  loadAlbumMore(a);
+}
+/* The rest of the album from the web catalog: shown as 30 second previews, and only downloaded if you ask. */
+async function loadAlbumMore(a) {
+  let res;
+  try { res = await dz(`album?artist=${enc(a.artist)}&name=${enc(a.name)}`); } catch { return; }
+  const box = $('#album-more');
+  if (!box || route.name !== 'album' || route.arg !== a.key || !res?.found) return;
+  const have = new Set(a.tracks.map(t => normTitle(t.title)));
+  const items = stash((res.tracks || []).filter(t => !have.has(normTitle(t.title)) && !owned(t)));
+  if (!items.length) return;
+  S.albumMore = items;
+  box.innerHTML = `<div class="sect-title">More from this album</div>
+    <div class="note" style="margin:-4px 0 12px">${plural(items.length, 'song')} you don't have yet. They play as 30 second previews; nothing is downloaded unless you add it.</div>
+    <div class="actions" style="margin-bottom:6px"><button class="pill-btn" data-act="add-album">Add all ${items.length} to library</button></div>
+    ${previewRows(items)}`;
 }
 
 function renderArtist(name) {
@@ -2445,6 +2461,7 @@ document.addEventListener('click', async e => {
       case 'delete-playlists': wipe('playlists'); return;
       case 'delete-all': wipe('all'); return;
       case 'play-pv': playPv(d.key, actEl); return;
+      case 'add-album': { const items = (S.albumMore || []).filter(i => !owned(i)); toast(`Adding ${plural(items.length, 'song')}…`); autoAddNews(items, null).then(() => { if (route.name === 'album') renderRoute(true); }); return; }
       case 'add-top': { const items = (S.view?.items || []).filter(i => !owned(i)).slice(0, 10); toast(`Adding ${items.length} songs…`); autoAddNews(items, null); return; }
       case 'pick-genre': { const id = d.id; if (S.picked.has(id)) S.picked.delete(id); else S.picked.add(id); actEl.classList.toggle('picked', S.picked.has(id)); const c = $('#pick-count'); if (c) c.textContent = `${S.picked.size} picked`; return; }
       case 'build-library': buildLibrary(); return;
