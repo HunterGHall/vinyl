@@ -28,12 +28,15 @@ class AlignerTests(unittest.TestCase):
 
         for ch, a, b in [("A", 10, 12), ("B", 13, 15), ("|", 17, 18), ("C", 20, 22), ("D", 23, 25), ("E", 40, 42), ("F", 44, 46)]:
             sing(ch, a, b)
-        starts, conf, words = worker.viterbi(lp, ["ab cd", "ef"], vocab)
+        starts, conf, words, letters = worker.viterbi(lp, ["ab cd", "ef"], vocab)
         # within a frame (20 ms) of where each word was sung
         self.assertEqual([len(r) for r in words], [2, 1])
         for got, want in zip([*words[0], *words[1]], [10, 20, 40]):
             self.assertLessEqual(abs(got - want), 1)
         self.assertEqual(words[0][0], starts[0])  # a line starts with its first word
+        self.assertEqual([[len(w) for w in row] for row in letters], [[2, 2], [2]])  # a time for every letter
+        self.assertEqual(letters[0][0][0], words[0][0])  # a word starts with its first letter
+        self.assertLessEqual(letters[0][0][0], letters[0][0][1])
 
     def test_punctuation_only_pieces_have_no_time(self):
         import numpy as np
@@ -43,7 +46,7 @@ class AlignerTests(unittest.TestCase):
         spec.loader.exec_module(worker)
         vocab = {"<pad>": 0, "|": 1, **{c: 2 + i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ'")}}
         lp = np.full((5, len(vocab)), -1.0, np.float32)
-        _, _, words = worker.viterbi(lp, ["- ?"], vocab)  # too short and nothing to sing
+        _, _, words, _ = worker.viterbi(lp, ["- ?"], vocab)  # too short and nothing to sing
         self.assertEqual(words, [[None, None]])
 
 
@@ -67,16 +70,30 @@ class MergeTests(unittest.TestCase):
         self.assertNotIn("w", out[1])  # the AI's start for this one was thrown out
 
 
+class LetterTests(unittest.TestCase):
+    def test_letter_times_are_cleaned_up(self):
+        out = aisync.letter_times([[1.0, None, 1.4], [0.5, 2.0]], 1.0)
+        self.assertEqual(out, [[1.0, 1.0, 1.4], [1.4, 2.0]])  # filled, never backwards, never before the line
+        self.assertIsNone(aisync.letter_times([[None, None, 2.0]], 1.0))
+        self.assertEqual(aisync.letter_times([[1.0, 1.2], []], 1.0), [[1.0, 1.2], None])
+
+    def test_merge_keeps_letter_times_beside_word_times(self):
+        lines = [{"t": None, "text": "hello there"}]
+        out = aisync.merge(lines, [1.0], [0.9], [[1.0, 1.6]], [[[1.0, 1.1, 1.2, 1.3, 1.4], [1.6, 1.7, 1.8, 1.9, 2.0]]])
+        self.assertEqual(out[0]["w"], [1.0, 1.6])
+        self.assertEqual(len(out[0]["c"][1]), 5)
+
+
 class QualityTests(unittest.TestCase):
     def test_recommendation_follows_the_graphics_card(self):
         self.assertEqual(aisync.recommend(0, 0), "fast")  # unknown hardware gets the safe choice
         self.assertEqual(aisync.recommend(4096, 16), "fast")
         self.assertEqual(aisync.recommend(8151, 32), "better")
-        self.assertEqual(aisync.recommend(12288, 32), "best")
+        self.assertEqual(aisync.recommend(12288, 32), "best")  # ultra only changes the display, so it is never recommended
         self.assertEqual(aisync.recommend(24576, 8), "better")  # plenty of VRAM, too little memory for "best"
 
     def test_levels_are_ordered_and_old_songs_count_as_fast(self):
-        self.assertEqual(aisync.LEVEL_IDS, ["fast", "better", "best"])
+        self.assertEqual(aisync.LEVEL_IDS, ["fast", "better", "best", "ultra"])
         self.assertEqual(aisync._rank(None), 0)
         self.assertLess(aisync._rank("fast"), aisync._rank("best"))
 
