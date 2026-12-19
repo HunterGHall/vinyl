@@ -46,7 +46,11 @@ LEVELS = [
      "note": "A larger model that hears the words much more reliably. A little slower."},
     {"id": "best", "label": "Best", "download": "about 1.7 GB more", "vram_mb": 10000, "ram_gb": 16,
      "note": "Also separates the vocals more carefully, which helps with loud mixes. Several times slower."},
+    {"id": "ultra", "label": "Ultra", "download": "about 1.2 GB more than Best", "vram_mb": 12000,
+     "ram_gb": 16, "auto": False,
+     "note": "Best's models plus a second one that votes on every sound, and the lyrics light up syllable by syllable. The smartest and the slowest."},
 ]
+SAME_MODELS: dict = {}  # levels that share their downloads (each level's marker is its own)
 LEVEL_IDS = [level["id"] for level in LEVELS]
 DEFAULT_LEVEL = "fast"
 
@@ -55,7 +59,7 @@ def recommend(vram_mb, ram_gb) -> str:
     """The most advanced level this computer runs comfortably. Unknown hardware gets the safe one."""
     best = DEFAULT_LEVEL
     for level in LEVELS:
-        if vram_mb and vram_mb >= level["vram_mb"] and (not ram_gb or ram_gb >= level["ram_gb"]):
+        if level.get("auto", True) and vram_mb and vram_mb >= level["vram_mb"] and (not ram_gb or ram_gb >= level["ram_gb"]):
             best = level["id"]
     return best
 
@@ -107,7 +111,8 @@ def _rank(level) -> int:
 
 def downloaded(level: str) -> bool:
     """The models for this level are on disk. "fast" comes with the add-on itself."""
-    return installed() and (level == DEFAULT_LEVEL or (_home() / "levels" / level).is_file())
+    return installed() and (level == DEFAULT_LEVEL or any((_home() / "levels" / name).is_file() for name in (level, SAME_MODELS.get(level))
+                                                          if name))
 
 
 def _home() -> Path:
@@ -238,7 +243,9 @@ def set_quality(level: str) -> str:
                 store.warn("AI quality download: " + " | ".join(tail[-8:]))
                 raise RuntimeError(tail[-1] if tail else f"exit code {done.returncode}")
             (_home() / "levels").mkdir(exist_ok=True)
-            (_home() / "levels" / level).write_text("1", encoding="utf-8")
+            for name in (level, SAME_MODELS.get(level)):
+                if name:
+                    (_home() / "levels" / name).write_text("1", encoding="utf-8")
             choose()
         except Exception as e:
             error = f"Couldn't download the {level} models: {e}"
@@ -368,12 +375,32 @@ def word_times(row, t: float):
     return out if out[-1] - t <= MAX_LINE_SECONDS else None
 
 
-def merge(lines: list, starts: list, conf: list, words: list = None):
+def letter_times(rows, t: float):
+    """Per whitespace-separated word, a time for each of its letters (gaps filled in, never going backwards,
+    none before the line starts), or None for a word whose letters mostly weren't heard. None for the line
+    when no word has any."""
+    out, last = [], t
+    for row in rows or []:
+        if not row or sum(1 for x in row if x is not None) < 0.6 * len(row):
+            out.append(None)
+            continue
+        times = []
+        for x in row:
+            last = max(last, x if x is not None else last)
+            times.append(round(last, 2))
+        out.append(times)
+    return out if any(out) and (not out[-1] or out[-1][-1] - t <= MAX_LINE_SECONDS) else None
+
+
+def merge(lines: list, starts: list, conf: list, words: list = None, letters: list = None):
     """The timed lines to show, from the AI's line starts and LRCLIB's timing where there is one.
     Lines timed by the AI also get `w`, when its word times are there. None when the AI's result can't be trusted."""
     def with_words(i: int, line: dict) -> dict:
         row = word_times(words[i], line["t"]) if words and i < len(words) else None
-        return {**line, "w": row} if row else line
+        if not row:
+            return line
+        by_letter = letter_times(letters[i], line["t"]) if letters and i < len(letters) else None
+        return {**line, "w": row, **({"c": by_letter} if by_letter else {})}
 
     timed = [i for i, s in enumerate(starts) if s is not None]
     wordy = sum(1 for line in lines if line["text"])
@@ -522,7 +549,7 @@ def _find_lyrics(path: Path, ask) -> None:
             reply = ask({"path": str(path), "lines": [line["text"] for line in lines], "speed": speed})
             if "error" in reply:
                 raise RuntimeError(reply["error"])
-            synced = merge(lines, reply["starts"], reply["conf"], reply.get("words"))
+            synced = merge(lines, reply["starts"], reply["conf"], reply.get("words"), reply.get("letters"))
             if synced:
                 _save_found(path, synced, "ai-found")
                 return True
@@ -691,7 +718,7 @@ def _start_worker() -> subprocess.Popen:
 def _save(path: Path, lines: list, reply: dict, speed: float = 1.0) -> None:
     """Keeps the outcome, including "no good" (so the song isn't tried again every start)."""
     stretched = [{**line, "t": None if line["t"] is None else line["t"] * speed} for line in lines]
-    synced = merge(stretched, reply["starts"], reply["conf"], reply.get("words"))
+    synced = merge(stretched, reply["starts"], reply["conf"], reply.get("words"), reply.get("letters"))
     with lock():
         entry = _cached(path)
         if entry is None or _lines(entry["result"]) != lines:
