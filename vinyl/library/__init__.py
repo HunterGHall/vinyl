@@ -583,6 +583,8 @@ def _default_settings() -> dict:
         "lyrics_enabled": True,
         "ai_sync": False,  # the optional AI lyric timing add-on
         "ai_quality": "fast",  # how advanced its models are: fast, better or best
+        "discord_presence": False,  # show what is playing on the Discord profile
+        "discord_app_id": "",  # the (free) Discord application that names the status
     }
 
 
