@@ -326,6 +326,9 @@ body.playing .row.now:hover .num svg.pa{display:block}
 /* the little record: grooves, the cover as the label, a spindle hole */
 .disc{width:54px;height:54px;border-radius:50%;flex:none;position:relative;cursor:pointer;background:repeating-radial-gradient(circle at center,#0c0c0e 0 1.5px,#17171a 1.5px 3px);box-shadow:0 4px 12px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.07);animation:spin 3.2s linear infinite;animation-play-state:paused}
 .playing .disc{animation-play-state:running}
+/* with Spin the cover off, the label turns against the disc, so the cover stays still while the rest of the disc turns */
+body[data-spincover=off] .disc .label{animation:spin 3.2s linear infinite reverse;animation-play-state:paused}
+body.playing[data-spincover=off] .disc .label{animation-play-state:running}
 .disc::before{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 20deg,transparent 0 18%,rgba(255,255,255,.13) 25%,transparent 33% 68%,rgba(255,255,255,.1) 75%,transparent 83%)}
 .disc .label{position:absolute;inset:30%;border-radius:50%;background:var(--raise) center/cover;box-shadow:0 0 0 1px rgba(0,0,0,.5)}
 .disc .label::after{content:"";position:absolute;inset:40%;border-radius:50%;background:#0b0b0c}
@@ -456,7 +459,7 @@ body.has-sel .toasts{bottom:calc(var(--dockh) + 90px)}
 }
 /* With Windows' animation effects off, everything stops moving except the turning records: a record that
    doesn't turn isn't a record */
-@media (prefers-reduced-motion:reduce){*:not(.rv-disc):not(.rv-label):not(.disc):not(.logo){animation:none!important;transition:none!important}}
+@media (prefers-reduced-motion:reduce){*:not(.rv-disc):not(.rv-label):not(.disc):not(.label):not(.logo){animation:none!important;transition:none!important}}
 
 .row .alb a:hover,.np-artist a:hover,.hero .meta a:hover{color:var(--text);text-decoration:underline}
 .np-artist a{color:var(--dim)}
@@ -560,6 +563,8 @@ body.desktop .dropzone{top:32px}
 /* ===== Modern layer: floating panels on a dark canvas, softer edges, calmer motion ===== */
 :root{--gap:8px;--rad:18px;--canvas:#09090b;--bg:#101012;--side:#131316;--surface:#1b1b1f;--raise:#27272c;--hover:rgba(255,255,255,.06);--line:rgba(255,255,255,.07);--dockh:80px;--hue:#222226;--tint:#222226}
 .view{--hue:#222226!important}
+/* the page glow: the playing song's cover color, pushed brighter and taller by each beat (see beat.js) */
+.view{--hue:color-mix(in srgb,var(--glow,#222226) calc(50% + var(--beat,0) * 22%),#222226)!important;--reach:calc(280px + var(--beat,0) * 55px);--amt:1}
 .stage{--tint:#222226!important}
 body{background:var(--canvas);letter-spacing:-.003em}
 .shell{padding:var(--gap);gap:var(--gap)}
@@ -567,10 +572,21 @@ body.desktop .shell{padding-top:0}
 body.desktop .winbar{background:var(--canvas)}
 .side{border:0;border-radius:var(--rad);padding:16px 10px 10px}
 .main{border-radius:var(--rad);overflow:hidden;background:var(--bg)}
-.view{background:linear-gradient(180deg,var(--hue) 0,var(--bg) 280px) no-repeat}
+/* three parts that each move to a different band of the music: bass (left), mids (middle), highs (right) */
+.view{background:
+  radial-gradient(ellipse calc(300px + var(--beat,0) * 90px) calc(170px + var(--beat,0) * 60px) at 6% 0,color-mix(in srgb,var(--glow,#222226) calc(var(--amt) * (28% + var(--beat,0) * 26%)),transparent),transparent),
+  radial-gradient(ellipse calc(250px + var(--mid,0) * 100px) calc(140px + var(--mid,0) * 55px) at 52% 0,color-mix(in srgb,var(--glow2,#222226) calc(var(--amt) * (25% + var(--mid,0) * 26%)),transparent),transparent),
+  radial-gradient(ellipse calc(210px + var(--hi,0) * 90px) calc(120px + var(--hi,0) * 50px) at 94% 0,color-mix(in srgb,var(--glow3,#222226) calc(var(--amt) * (22% + var(--hi,0) * 26%)),transparent),transparent),
+  linear-gradient(180deg,var(--hue) 0,var(--bg) var(--reach,280px));
+  background-repeat:no-repeat}
 .view>*{animation:rise .3s ease-out both}
 @keyframes rise{from{opacity:0;transform:translateY(6px)}}
-.stage{left:calc(var(--sidew) + var(--gap) * 2);right:var(--gap);top:var(--gap);bottom:var(--gap);border-radius:var(--rad);overflow:hidden;background:radial-gradient(120% 90% at 25% 10%,var(--tint) 0%,var(--bg) 70%)}
+.stage{left:calc(var(--sidew) + var(--gap) * 2);right:var(--gap);top:var(--gap);bottom:var(--gap);border-radius:var(--rad);overflow:hidden;--amt:1;
+  --blobs:
+    radial-gradient(ellipse calc(46% + var(--beat,0) * 14%) calc(52% + var(--beat,0) * 14%) at 22% 42%,color-mix(in srgb,var(--glow,#222226) calc(var(--amt) * (26% + var(--beat,0) * 28%)),transparent),transparent),
+    radial-gradient(ellipse calc(40% + var(--mid,0) * 12%) calc(38% + var(--mid,0) * 12%) at 88% 8%,color-mix(in srgb,var(--glow2,#222226) calc(var(--amt) * (24% + var(--mid,0) * 28%)),transparent),transparent),
+    radial-gradient(ellipse calc(38% + var(--hi,0) * 12%) calc(34% + var(--hi,0) * 12%) at 84% 96%,color-mix(in srgb,var(--glow3,#222226) calc(var(--amt) * (20% + var(--hi,0) * 28%)),transparent),transparent);
+  background:var(--blobs),radial-gradient(120% 90% at 25% 10%,var(--tint) 0%,var(--bg) 70%);background-repeat:no-repeat}
 .dock{grid-template-columns:minmax(220px,1.4fr) minmax(300px,400px) minmax(200px,.9fr);left:calc(var(--sidew) + var(--gap) * 2 + 14px);right:calc(var(--gap) + 14px);bottom:calc(var(--gap) + 12px);max-width:940px;margin-inline:auto;border-radius:22px;background:rgba(22,22,26,.72);border-color:rgba(255,255,255,.07);box-shadow:0 12px 40px rgba(0,0,0,.45)}
 .selbar{bottom:calc(var(--dockh) + 36px)}
 ::-webkit-scrollbar{width:10px;height:10px}
@@ -605,6 +621,30 @@ body.desktop .winbar{background:var(--canvas)}
 .bio-src{display:inline-block;margin-top:6px;font-size:12px;color:var(--faint)}
 .bio-src:hover{color:var(--text);text-decoration:underline}
 
+/* Concert mode off: no fade at all, not even the gray one */
+body[data-concert=off] .view,body[data-concert=off] .stage{background:var(--bg)}
+
+/* ---- Settings: cards in a grid ---- */
+.set-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr));gap:16px;margin-top:26px;max-width:1120px;align-items:start}
+.set-card{background:var(--surface);border-radius:20px;padding:20px 22px 12px}
+.set-card.wide{grid-column:1/-1}
+.set-card header{display:flex;align-items:center;gap:14px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.set-card h2{font:650 17px/1.2 var(--display);letter-spacing:-.01em}
+.set-card .sub{color:var(--dim);font-size:13px;margin-top:2px}
+.set-ic{width:40px;height:40px;border-radius:13px;background:var(--raise);display:grid;place-items:center;flex:none}
+.set-ic svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.set-card .set-row{max-width:none;padding:15px 0;border-bottom:1px solid var(--line)}
+.set-card .set-row:last-child{border-bottom:0}
+.set-card .note{margin-top:3px;max-width:52ch}
+.set-card .pill-btn.ghost{background:var(--raise)}
+.set-card .pill-btn.ghost:hover{background:var(--hover);box-shadow:inset 0 0 0 1px var(--line)}
+.set-card.danger .set-ic{color:var(--danger)}
+.set-card.danger{background:color-mix(in srgb,var(--danger) 7%,var(--surface))}
+.seg{display:inline-flex;gap:2px;padding:3px;border-radius:99px;background:var(--bg);flex:none}
+.seg button{padding:6px 15px;border-radius:99px;font-size:13px;font-weight:600;color:var(--dim);transition:background .15s,color .15s}
+.seg button:hover{color:var(--text)}
+.seg button.on{background:var(--text);color:var(--bg)}
+
 /* ---- the real vinyl (the other choice is the ASCII record) ---- */
 .rv{display:none;position:absolute;width:min(81.5%,calc(100vh - var(--dockh) - 130px));aspect-ratio:1;border-radius:50%;box-shadow:0 30px 70px rgba(0,0,0,.55)}
 body[data-record=real] .rv{display:block}
@@ -625,7 +665,7 @@ body.playing
     --text:#1d1d1f;--dim:#6e6e73;--faint:#6e6e73;
     --accent:#3a3a3c;--accent2:#1d1d1f;--on-accent:#ffffff;--grad:linear-gradient(135deg,#4a4a4d,#1d1d1f);
     --hue:#ececf0;--tint:#d9d9df;--danger:#c93a2a;--sel:rgba(0,0,0,.08);--canvas:#e4e4e9;--side:#f7f7f9;--bg:#ffffff;--surface:#f1f1f5;--raise:#e5e5ea;--hover:rgba(0,0,0,.05);--line:rgba(0,0,0,.08)}
-  .view{--hue:#ececf0!important}
+  .view{--hue:color-mix(in srgb,var(--glow,#ececf0) calc(30% + var(--beat,0) * 14%),#ececf0)!important;--amt:.55}
   .stage{--tint:#d9d9df!important}
   ::-webkit-scrollbar-thumb{background:rgba(0,0,0,.2);border-color:transparent}
   .search input::-webkit-search-cancel-button{filter:none}
@@ -649,7 +689,7 @@ body.playing
   .uptray{background:rgba(250,250,252,.97)}
   .wincontrols button:hover{background:rgba(0,0,0,.08)}
   .skel-title,.skel-card{background:linear-gradient(100deg,rgba(0,0,0,.05) 30%,rgba(0,0,0,.1) 50%,rgba(0,0,0,.05) 70%);background-size:300% 100%}
-  .stage{background:radial-gradient(120% 90% at 25% 10%,color-mix(in srgb,var(--tint) 34%,#fff) 0%,#ffffff 72%)}
+  .stage{--amt:.55;background:var(--blobs),radial-gradient(120% 90% at 25% 10%,color-mix(in srgb,var(--tint) 34%,#fff) 0%,#ffffff 72%);background-repeat:no-repeat}
   .lyr p{color:rgba(0,0,0,.3)}
   .lyr p:hover{color:rgba(0,0,0,.6)}
   .lyr p.past{color:rgba(0,0,0,.5)}

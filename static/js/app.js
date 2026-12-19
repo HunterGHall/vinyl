@@ -18,6 +18,14 @@ async function api(path, opts = {}) {
   return r.status === 204 ? null : r.json();
 }
 
+/* section icons for the Settings cards */
+const SET_ICON = {
+  np: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.6"/></svg>',
+  sound: '<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>',
+  update: '<svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 0 1-13 5.1M4.5 12a7.5 7.5 0 0 1 13-5.1M17.5 3.5v3.6h-3.6M6.5 20.5v-3.6h3.6"/></svg>',
+  warn: '<svg viewBox="0 0 24 24"><path d="M12 4 21 19.5H3zM12 10v4.5M12 17.2v.1"/></svg>',
+};
 const ICON = {
   copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M14.5 3.5l6 6-2 1-2.2 2.2.5 4.3-1.3 1.3-3.3-3.3-5.2 5.2-1-1 5.2-5.2-3.3-3.3 1.3-1.3 4.3.5L13.5 5.5z"/></svg>',
@@ -174,6 +182,31 @@ new MutationObserver(muts => {
 const likedArt = cls => `<div class="art liked ${cls}">${ICON.heartFill}</div>`;
 
 const colorCache = new Map();
+/* Three colors from a cover (its left, middle and right thirds), for the page glow's three parts. */
+const paletteCache = new Map();
+function coverPalette(url, k = 0.9) {
+  if (!url) return Promise.resolve(null);
+  if (paletteCache.has(url)) return Promise.resolve(paletteCache.get(url));
+  return new Promise(res => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const N = 12, c = document.createElement('canvas'); c.width = c.height = N;
+        const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, N, N);
+        const d = x.getImageData(0, 0, N, N).data, sum = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
+        for (let py = 0; py < N; py++) for (let px = 0; px < N; px++) {
+          const i = (py * N + px) * 4, s = sum[Math.min(2, Math.floor(px / (N / 3)))];
+          const w = 0.15 + (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])) / 255; // favour saturated pixels
+          s[0] += d[i] * w; s[1] += d[i + 1] * w; s[2] += d[i + 2] * w; s[3] += w;
+        }
+        const out = sum.map(([r, g, b, w]) => `rgb(${Math.round(r / w * k)},${Math.round(g / w * k)},${Math.round(b / w * k)})`);
+        paletteCache.set(url, out); res(out);
+      } catch { res(null); }
+    };
+    img.onerror = () => res(null);
+    img.src = url;
+  });
+}
 function coverColor(url, k = 0.62) {
   if (!url) return Promise.resolve(null);
   const ck = url + '|' + k;
@@ -383,14 +416,23 @@ function syncRecord() {
   else if (S.np) { AsciiVinyl.start(() => !audio.paused); AsciiVinyl.setCover(P.cur?.cover); }
   else AsciiVinyl.stop();
 }
+const concert = () => lsGet('vinyl.concert', false) === true; // Concert mode (off unless asked): the page glow follows the music
+function applyConcert() {
+  document.body.dataset.concert = concert() ? 'on' : 'off';
+  if (!concert()) { Beat.stop(); Beat.colors(null); return; }
+  if (!audio.paused && audio.src) Beat.start(audio);
+  coverPalette(P.cur?.cover).then(p => Beat.colors(p));
+}
 const spinCover = () => lsGet('vinyl.spincover', false) === true; // the cover stays still unless asked to turn
 document.body.dataset.record = record();
 document.body.dataset.spincover = spinCover() ? 'on' : 'off';
+document.body.dataset.concert = concert() ? 'on' : 'off';
 function loadTrack(id, autoplay, resumeAt = 0) {
   const t = trackOf(id); if (!t) return;
   P.cur = t; P.recorded = !!t.isPv;
   (record() === 'real' ? RealVinyl : AsciiVinyl).setCover(t.cover);
   lsSet('vinyl.cover', t.cover || null);
+  coverPalette(t.cover).then(p => { if (concert()) Beat.colors(p); }); // Concert mode: the glow takes the cover's colors
   coverColor(t.cover, 1.05).then(c => { $('#stage').style.setProperty('--tint', c || '#2c2c2f'); if (c) lsSet('vinyl.tint', c); });
   if (t.isPv) { // not in the library yet: download it, then play the real file
     audio.pause(); audio.removeAttribute('src');
@@ -456,8 +498,8 @@ function syncControls() {
   $('#toggle-np').classList.toggle('on', S.np);
 }
 
-audio.addEventListener('play', () => { try { navigator.mediaSession.playbackState = 'playing'; } catch { /* unsupported */ } document.body.classList.add('playing'); document.body.classList.remove('paused'); $('#b-play').innerHTML = ICON.pause; $('#b-play').title = 'Pause'; });
-audio.addEventListener('pause', () => { try { navigator.mediaSession.playbackState = 'paused'; } catch { /* unsupported */ } document.body.classList.remove('playing'); document.body.classList.add('paused'); $('#b-play').innerHTML = ICON.play; $('#b-play').title = 'Play'; });
+audio.addEventListener('play', () => { try { navigator.mediaSession.playbackState = 'playing'; } catch { /* unsupported */ } document.body.classList.add('playing'); document.body.classList.remove('paused'); if (concert()) Beat.start(audio); $('#b-play').innerHTML = ICON.pause; $('#b-play').title = 'Pause'; });
+audio.addEventListener('pause', () => { try { navigator.mediaSession.playbackState = 'paused'; } catch { /* unsupported */ } document.body.classList.remove('playing'); document.body.classList.add('paused'); Beat.stop(); $('#b-play').innerHTML = ICON.play; $('#b-play').title = 'Play'; });
 audio.addEventListener('ended', () => next(true));
 audio.addEventListener('error', () => { if (P.cur) { toast(`Couldn't play ${P.cur.title}`); setTimeout(() => next(true), 600); } });
 let seeking = false;
@@ -1123,7 +1165,7 @@ document.addEventListener('change', async e => {
   const dup = e.target.closest?.('input[data-dup]');
   if (dup && dups) { dups.keep.set(+dup.dataset.dup, dup.value); drawDuplicates(); return; }
   const flag = e.target.closest?.('input[data-pref-flag]');
-  if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; return; }
+  if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; if (flag.dataset.prefFlag === 'concert') applyConcert(); return; }
   const pref = e.target.closest?.('select[data-pref]');
   if (pref) { lsSet('vinyl.' + pref.dataset.pref, pref.value); syncRecord(); return; }
   const el = e.target.closest?.('input[data-setting]'); if (!el) return;
@@ -1138,24 +1180,31 @@ document.addEventListener('change', async e => {
 function renderSettings() {
   $('#view').innerHTML = `<h1 class="big">Settings</h1>
     <div class="statline"><b>${S.tracks.length}</b> songs · <b>${S.playlists.length}</b> playlists · <b>${S.likes.size}</b> liked</div>
-    <section class="shelf"><div class="shelf-head"><div><h2>Updates</h2><div class="sub">Vinyl checks for a new version each time it starts</div></div></div>
-      <div class="set-row"><div><b>Version</b><div class="note" id="upd-ver">Checking…</div></div><button class="pill-btn ghost" data-act="check-update">Check for updates</button></div>
+    <div class="set-grid">
+    <section class="set-card "><header><span class="set-ic">${SET_ICON.np}</span><div><h2>Now Playing</h2><div class="sub">The record, the cover and the glow</div></div></header>
+      <div class="set-row"><div><b>Record</b><div class="note">How the record looks in Now Playing.</div></div><div class="seg" role="group" aria-label="Record style"><button class="${record() === 'real' ? 'on' : ''}" data-act="set-pref" data-pref-key="record" data-val="real">Real vinyl</button><button class="${record() === 'ascii' ? 'on' : ''}" data-act="set-pref" data-pref-key="record" data-val="ascii">ASCII</button></div></div>
+      <div class="set-row"><div><b>Spin the cover</b><div class="note">With the real vinyl, the album cover on the label turns with the record. Off by default, so the cover stays still.</div></div><label class="switch"><input type="checkbox" data-pref-flag="spincover" aria-label="Spin the cover" ${spinCover() ? 'checked' : ''}><span></span></label></div>
+      <div class="set-row"><div><b>Concert mode</b><div class="note">The glow behind every page and Now Playing takes your album’s colors and pulses with the music: bass, mids and highs each move their own part.</div></div><label class="switch"><input type="checkbox" data-pref-flag="concert" aria-label="Concert mode" ${concert() ? 'checked' : ''}><span></span></label></div>
     </section>
-    <section class="shelf"><div class="shelf-head"><div><h2>Playback</h2><div class="sub">How songs sound and what shows while they play</div></div></div>
+    <section class="set-card "><header><span class="set-ic">${SET_ICON.sound}</span><div><h2>Sound and lyrics</h2><div class="sub">How songs sound and what shows while they play</div></div></header>
       <div class="set-row"><div><b>Volume levelling</b><div class="note">Turns loud songs down so everything plays at a similar volume.</div></div><label class="switch"><input type="checkbox" data-setting="normalize_volume" aria-label="Volume levelling" ${S.settings?.normalize_volume !== false ? 'checked' : ''}><span></span></label></div>
       <div class="set-row"><div><b>Lyrics</b><div class="note">Look up lyrics for your songs and show them in Now Playing.</div></div><label class="switch"><input type="checkbox" data-setting="lyrics_enabled" aria-label="Lyrics" ${S.settings?.lyrics_enabled !== false ? 'checked' : ''}><span></span></label></div>
-      <div class="set-row"><div><b>Record</b><div class="note">How the record looks in Now Playing.</div></div><select class="field" data-pref="record" aria-label="Record style" style="width:170px"><option value="real" ${record() === 'real' ? 'selected' : ''}>Real vinyl</option><option value="ascii" ${record() === 'ascii' ? 'selected' : ''}>ASCII</option></select></div>
-      <div class="set-row"><div><b>Spin the cover</b><div class="note">With the real vinyl, the album cover on the label turns with the record. Off by default: the cover stays still.</div></div><label class="switch"><input type="checkbox" data-pref-flag="spincover" aria-label="Spin the cover" ${spinCover() ? 'checked' : ''}><span></span></label></div>
       <div class="set-row" id="ai-row"><div><b>AI lyric sync</b><div class="note">Checking…</div></div></div>
     </section>
-    <section class="shelf"><div class="shelf-head"><div><h2>Your data</h2><div class="sub">Everything lives in the data and library folders next to the app</div></div></div>
+    <section class="set-card "><header><span class="set-ic">${SET_ICON.folder}</span><div><h2>Your library</h2><div class="sub">Where your files live, and keeping them tidy</div></div></header>
       <div class="set-row"><div><b>Folders</b><div class="note">Your songs, and Vinyl's settings, playlists and history files.</div></div><div class="set-btns"><button class="pill-btn ghost" data-act="open-folder" data-which="library">Songs folder</button><button class="pill-btn ghost" data-act="open-folder" data-which="data">Data folder</button></div></div>
       <div class="set-row"><div><b>Find duplicate songs</b><div class="note">Finds copies of the same song and lets you remove the extras. Nothing is deleted until you confirm.</div></div><button class="pill-btn ghost" data-act="find-dups">Find</button></div>
       <div class="set-row"><div><b>Refresh data files</b><div class="note">Rewrites the saved JSON files (settings, playlists, lyrics and more) in the readable, indented format. Nothing is deleted.</div></div><button class="pill-btn ghost" data-act="refresh-json">Refresh</button></div>
+    </section>
+    <section class="set-card "><header><span class="set-ic">${SET_ICON.update}</span><div><h2>Updates</h2><div class="sub">Vinyl checks for a new version each time it starts</div></div></header>
+      <div class="set-row"><div><b>Version</b><div class="note" id="upd-ver">Checking…</div></div><button class="pill-btn ghost" data-act="check-update">Check for updates</button></div>
+    </section>
+    <section class="set-card danger wide"><header><span class="set-ic">${SET_ICON.warn}</span><div><h2>Reset and delete</h2><div class="sub">These ask you to confirm first</div></div></header>
       <div class="set-row"><div><b>Reset recommendations</b><div class="note">Clears liked songs, listening history and play counts. Your songs and playlists stay.</div></div><button class="pill-btn ghost" data-act="reset-recs">Reset</button></div>
       <div class="set-row"><div><b>Delete all playlists</b><div class="note">Removes every playlist. Songs stay in the library.</div></div><button class="pill-btn ghost" data-act="delete-playlists">Delete</button></div>
       <div class="set-row"><div><b>Delete everything</b><div class="note">Deletes every song file, playlist, like and the listening history. This cannot be undone.</div></div><button class="pill-btn danger" data-act="delete-all">Delete everything</button></div>
-    </section>`;
+    </section>
+    </div>`;
   $('#view').style.setProperty('--hue', '#1a120d');
   refreshAiSync();
   api('/api/update/status').then(st => { const el = $('#upd-ver'); if (el) el.textContent = `Vinyl ${st.current}${S.update ? (S.update.available ? ` · ${S.update.latest} is available` : ' · up to date') : ''}`; }).catch(() => { });
@@ -2461,6 +2510,7 @@ document.addEventListener('click', async e => {
       case 'delete-playlists': wipe('playlists'); return;
       case 'delete-all': wipe('all'); return;
       case 'play-pv': playPv(d.key, actEl); return;
+      case 'set-pref': lsSet('vinyl.' + d.prefKey, d.val); syncRecord(); if (route.name === 'settings') renderSettings(); return;
       case 'add-album': { const items = (S.albumMore || []).filter(i => !owned(i)); toast(`Adding ${plural(items.length, 'song')}…`); autoAddNews(items, null).then(() => { if (route.name === 'album') renderRoute(true); }); return; }
       case 'add-top': { const items = (S.view?.items || []).filter(i => !owned(i)).slice(0, 10); toast(`Adding ${items.length} songs…`); autoAddNews(items, null); return; }
       case 'pick-genre': { const id = d.id; if (S.picked.has(id)) S.picked.delete(id); else S.picked.add(id); actEl.classList.toggle('picked', S.picked.has(id)); const c = $('#pick-count'); if (c) c.textContent = `${S.picked.size} picked`; return; }
