@@ -64,6 +64,8 @@ try {
   </main>
 
   <section class="stage" id="stage" aria-label="Now playing">
+    <canvas id="hype" aria-hidden="true"></canvas>
+    <button class="hype-btn" id="hype-btn" data-act="hype" aria-label="Hype mode" title="Hype mode"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c.6 3.4 3.2 4.9 4.6 7.4 1.6 2.9.9 6.6-1.4 8.6a5.6 5.6 0 0 1-7.7-.4C5.600 15.500 6 12.800 7.600 11c.2 1.300.8 2.100 1.600 2.500C9 9.900 10 5.400 12 2z" fill="currentColor"/></svg></button>
     <button class="close-stage" id="close-stage" aria-label="Close now playing"><svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <div class="stage-art">
       <div class="platter"></div>
@@ -111,6 +113,7 @@ try {
 <script src="/js/ascii.js"></script>
 <script src="/js/vinyl.js"></script>
 <script src="/js/beat.js"></script>
+<script src="/js/hype.js"></script>
 <script src="/js/app.js"></script>
 </body>
 </html>
