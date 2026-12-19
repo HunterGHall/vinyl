@@ -288,7 +288,10 @@ body.playing .row.now:hover .num svg.pa{display:block}
 .np-artist{color:var(--dim);font-size:17px;margin-top:4px}
 .pv-note{margin-top:14px;background:rgba(255,255,255,.08);border-radius:12px;padding:12px 14px;font-size:13px;color:var(--text)}
 .np-sec{margin-top:14px}
-.np-sec.grow{flex:1;min-height:0;display:flex;flex-direction:column}
+.np-sec.grow{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+.lyr-jump{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);padding:9px 16px;border-radius:999px;background:var(--text);color:var(--bg);font-size:13px;font-weight:700;box-shadow:0 6px 24px rgba(0,0,0,.35);z-index:2;white-space:nowrap}
+.lyr-jump[hidden]{display:none}
+.lyr-jump:hover{transform:translateX(-50%) scale(1.04)}
 .np-sec h4{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin-bottom:6px;display:flex;justify-content:space-between}
 .np-sec h4 button{color:var(--dim);text-transform:none;letter-spacing:0;font-weight:500}
 .np-sec h4 button:hover{color:var(--text)}
@@ -310,15 +313,18 @@ body.playing .row.now:hover .num svg.pa{display:block}
 /* room to centre the first and last lines; spacers rather than padding, which can't shrink and
    pushed the box under the player bar in shorter windows */
 .lyr:not(.plain)::before,.lyr:not(.plain)::after{content:"";display:block;height:45%}
-.lyr p{font:700 clamp(22px,2.6vw,32px)/1.2 var(--display);letter-spacing:-.015em;color:rgba(255,255,255,.34);padding:7px 3% 7px 0;overflow-wrap:anywhere;cursor:pointer;transition:color .25s,transform .25s;transform-origin:left center}
+.lyr p{font:700 clamp(22px,2.6vw,32px)/1.2 var(--display);letter-spacing:-.015em;color:rgba(255,255,255,.34);padding:7px 3% 7px 0;overflow-wrap:anywhere;cursor:pointer;transition:color .5s,transform .6s cubic-bezier(.3,.1,.2,1);transform-origin:left center}
 .lyr p:hover{color:rgba(255,255,255,.6)}
 .lyr p.past{color:rgba(255,255,255,.5)}
 .lyr p.cur{color:#fff;transform:scale(1.02)}
 /* word by word: unsung words wait, sung ones are lit, and the word being sung fills as it goes */
 .lyr p.words.cur{color:rgba(255,255,255,.38)}
-.lyr p.words.cur .w{transition:color .15s}
-.lyr p.words.cur .w.sung{color:#fff}
-.lyr p.words.cur .w.now{--p:0;color:transparent;background:linear-gradient(90deg,#fff calc(var(--p) * 100%),rgba(255,255,255,.38) calc(var(--p) * 100%));-webkit-background-clip:text;background-clip:text}
+/* Each word is its own box with generous room above and below (cancelled out by the negative margins, so the layout
+   doesn't change), so the fill - which is clipped to the text - can never cut off the tail of a g, y or p. */
+.lyr p.words .w{display:inline-block;padding:.2em 0 .4em;margin:-.2em 0 -.4em}
+.lyr p.words.cur .w,.lyr p.words.tail .sub .w{transition:color .15s}
+.lyr p.words.cur .w.sung,.lyr p.words.tail .sub .w.sung{color:#fff}
+.lyr p.words.cur .w.now,.lyr p.words.tail .sub .w.now{--p:0;color:transparent;background:linear-gradient(90deg,#fff calc(var(--p) * 100%),rgba(255,255,255,.38) calc(var(--p) * 100%));-webkit-background-clip:text;background-clip:text}
 .lyr.plain{mask-image:none;padding:12px 0}
 .lyr.plain p{font:500 16px/1.55 var(--font);color:rgba(255,255,255,.85);cursor:default;padding:1px 0}
 
@@ -330,7 +336,7 @@ body.playing .row.now:hover .num svg.pa{display:block}
 .dock-track .ta{font-size:12.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dock-track a:hover{color:var(--text);text-decoration:underline}
 .dock-track .empty-note{color:var(--faint);font-size:13px}
-/* the little record: grooves, the cover as the label, a spindle hole */
+/* the little record: grooves and the cover as the label */
 .disc{width:54px;height:54px;border-radius:50%;flex:none;position:relative;cursor:pointer;background:repeating-radial-gradient(circle at center,#0c0c0e 0 1.5px,#17171a 1.5px 3px);box-shadow:0 4px 12px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.07);animation:spin 3.2s linear infinite;animation-play-state:paused}
 .playing .disc{animation-play-state:running}
 /* with Spin the cover off, the label turns against the disc, so the cover stays still while the rest of the disc turns */
@@ -338,7 +344,6 @@ body[data-spincover=off] .disc .label{animation:spin 3.2s linear infinite revers
 body.playing[data-spincover=off] .disc .label{animation-play-state:running}
 .disc::before{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 20deg,transparent 0 18%,rgba(255,255,255,.13) 25%,transparent 33% 68%,rgba(255,255,255,.1) 75%,transparent 83%)}
 .disc .label{position:absolute;inset:30%;border-radius:50%;background:var(--raise) center/cover;box-shadow:0 0 0 1px rgba(0,0,0,.5)}
-.disc .label::after{content:"";position:absolute;inset:40%;border-radius:50%;background:#0b0b0c}
 .dock-mid{display:grid;gap:6px;justify-items:center;padding:4px 0}
 .modal .btns.stack{flex-direction:column;align-items:stretch}
 .modal .btns.stack .pill-btn,.modal .btns.stack .chip{padding:11px 18px;text-align:center}
@@ -634,7 +639,7 @@ body[data-concert=off] .view,body[data-concert=off] .stage{background:var(--bg)}
 /* ---- Settings: cards in a grid ---- */
 .set-grid{columns:430px 2;column-gap:16px;margin-top:26px;max-width:1120px}
 .set-grid>.set-card{break-inside:avoid;margin-bottom:16px}
-.set-grid>.set-card.wide{column-span:all}
+.set-grid>.set-card.wide{column-span:all;margin-top:16px}
 .set-card{background:var(--surface);border-radius:20px;padding:20px 22px 12px}
 .set-card.wide{grid-column:1/-1}
 .set-card header{display:flex;align-items:center;gap:14px;padding-bottom:8px;border-bottom:1px solid var(--line)}
@@ -667,7 +672,6 @@ body.playing .rv-disc,body.playing[data-spincover=on] .rv-label{animation-play-s
 .stage-art .rv-disc canvas{position:absolute;inset:0;width:100%;height:100%;border-radius:50%}
 .rv-label{position:absolute;inset:0;margin:auto;width:33%;height:33%;border-radius:50%;background-image:var(--rv-cover,linear-gradient(#0000,#0000)),radial-gradient(circle at 35% 30%,#f2b068,#d9541b 62%,#9c3510);background-size:cover;background-position:center;box-shadow:0 0 0 2px rgba(0,0,0,.7),inset 0 0 0 1px rgba(0,0,0,.35)}
 .rv-label::before{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle,transparent 55%,rgba(0,0,0,.28) 100%)}
-.rv-label::after{content:"";position:absolute;inset:45.5%;border-radius:50%;background:#0a0a0b;box-shadow:0 0 0 2.5px rgba(210,210,215,.55),inset 0 0 4px #000}
 .rv-sheen{position:absolute;inset:0;border-radius:50%;pointer-events:none;mix-blend-mode:screen;filter:blur(5px);background:conic-gradient(from 0deg,transparent 0 24deg,rgba(255,255,255,.26) 44deg,transparent 74deg 190deg,rgba(255,255,255,.18) 224deg,transparent 256deg);-webkit-mask:radial-gradient(circle,transparent 0 34%,#000 35%);mask:radial-gradient(circle,transparent 0 34%,#000 35%)}
 body.playing 
 @media (prefers-color-scheme:light){
@@ -706,8 +710,8 @@ body.playing
   .lyr p.past{color:rgba(0,0,0,.5)}
   .lyr p.cur{color:#1d1d1f}
   .lyr p.words.cur{color:rgba(0,0,0,.35)}
-  .lyr p.words.cur .w.sung{color:#1d1d1f}
-  .lyr p.words.cur .w.now{background:linear-gradient(90deg,#1d1d1f calc(var(--p) * 100%),rgba(0,0,0,.35) calc(var(--p) * 100%));-webkit-background-clip:text;background-clip:text}
+  .lyr p.words.cur .w.sung,.lyr p.words.tail .sub .w.sung{color:#1d1d1f}
+  .lyr p.words.cur .w.now,.lyr p.words.tail .sub .w.now{background:linear-gradient(90deg,#1d1d1f calc(var(--p) * 100%),rgba(0,0,0,.35) calc(var(--p) * 100%));-webkit-background-clip:text;background-clip:text}
   .lyr.plain p{color:rgba(0,0,0,.85)}
   .pv-note{background:rgba(0,0,0,.06)}
   .platter{box-shadow:0 30px 70px rgba(0,0,0,.28),inset 0 0 0 1px rgba(255,255,255,.06)}
@@ -720,3 +724,25 @@ body[data-smooth=off] .lyr{scroll-behavior:auto}
 .ai-spin{width:18px;height:18px;border-radius:50%;border:2px solid rgba(128,128,128,.3);border-top-color:var(--text);animation:spin .8s linear infinite;flex:none}
 .set-row .ai-spin{margin-left:auto;margin-right:-14px}
 @media (prefers-reduced-motion:reduce){.lyr.syncing{animation:none}}
+/* AI features spans the page, its settings in two columns that stack on a narrow window */
+.set-two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));column-gap:44px}
+.set-col{display:flex;flex-direction:column;min-width:0}
+.set-col .set-row[hidden]{display:none}
+.set-col .set-row:last-child{border-bottom:0}
+/* backing vocals, the (bracketed) parts: small, under the line, lit at their own time */
+.lyr p .sub{display:block;margin-top:4px;font-size:.58em;line-height:1.25;font-weight:700;letter-spacing:0;color:rgba(255,255,255,.26);transition:color .25s}
+.lyr p.cur .sub,.lyr p.tail .sub{color:rgba(255,255,255,.4)}
+.lyr p.cur .sub.sung,.lyr p.tail .sub.sung{color:rgba(255,255,255,.62)}
+.lyr p.cur .sub.now,.lyr p.tail .sub.now{color:#fff}
+@media (prefers-color-scheme:light){
+  .lyr p .sub{color:rgba(0,0,0,.26)}
+  .lyr p.cur .sub,.lyr p.tail .sub{color:rgba(0,0,0,.4)}
+  .lyr p.cur .sub.sung,.lyr p.tail .sub.sung{color:rgba(0,0,0,.6)}
+  .lyr p.cur .sub.now,.lyr p.tail .sub.now{color:#1d1d1f}
+}
+/* syllables stay together as a word, and a backing vocal with word timing fills like the main line */
+.lyr p .ww{white-space:nowrap}
+.lyr p.cur .sub.words.now,.lyr p.cur .sub.words.sung,.lyr p.tail .sub.words.now,.lyr p.tail .sub.words.sung{color:rgba(255,255,255,.4)}
+@media (prefers-color-scheme:light){
+  .lyr p.cur .sub.words.now,.lyr p.cur .sub.words.sung,.lyr p.tail .sub.words.now,.lyr p.tail .sub.words.sung{color:rgba(0,0,0,.4)}
+}
