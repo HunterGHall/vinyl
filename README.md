@@ -7,7 +7,7 @@
 <p align="center"><b>A local music player that keeps the record spinning.</b></p>
 
 <p align="center">
-Your own songs on Windows, with Daily Mixes, new music from similar artists, and a spinning ASCII vinyl on the Now Playing page. Add music from YouTube and Spotify links, and Vinyl keeps itself up to date.
+Your own songs on Windows, with Daily Mixes, new music from similar artists, and a spinning vinyl record on the Now Playing page. Add music from YouTube and Spotify links, and Vinyl keeps itself up to date.
 </p>
 
 <div align="center">
@@ -31,7 +31,7 @@ Your own songs on Windows, with Daily Mixes, new music from similar artists, and
 
 <p align="center">
   <img src="docs/screenshots/home.png" alt="Home: Daily Mixes and new music" width="49%">
-  <img src="docs/screenshots/now-playing-blinding-lights.png" alt="Now Playing: the spinning ASCII vinyl" width="49%">
+  <img src="docs/screenshots/now-playing-blinding-lights.png" alt="Now Playing: the vinyl record with word-by-word lyrics" width="49%">
 </p>
 <p align="center">
   <img src="docs/screenshots/albums.png" alt="Albums" width="49%">
@@ -41,8 +41,12 @@ Your own songs on Windows, with Daily Mixes, new music from similar artists, and
   <img src="docs/screenshots/songs.png" alt="Your songs" width="49%">
   <img src="docs/screenshots/playlist.png" alt="A playlist" width="49%">
 </p>
+<p align="center">
+  <img src="docs/screenshots/artist.png" alt="An artist page with a short bio" width="49%">
+  <img src="docs/screenshots/settings.png" alt="Settings: Now Playing, Interface, AI features and more" width="49%">
+</p>
 
-<sub>Screenshots use a demo library: other artists' albums with silent placeholder audio.</sub>
+<sub>Screenshots use a demo library: other artists' albums with silent placeholder audio. Word timing in the Now Playing shot is evenly spaced for the demo.</sub>
 
 ## Install
 
@@ -62,7 +66,9 @@ Download **`vinyl-setup.exe`** from the [latest release](https://github.com/Hunt
 - Starting from an empty library? Pick a few genres and Vinyl builds a starter crate for you.
 
 **Now Playing**
-- The record is rendered as live ASCII and spins while music plays, on a platter tinted from the cover, next to big synced lyrics.
+- A real vinyl record (or, if you prefer, live ASCII) spins while music plays, next to big synced lyrics. The cover on the label can stay still or turn with the record.
+- **Concert mode** (optional): the glow behind every page takes your album's colors and pulses with the music.
+- **Word-by-word lyrics**: with AI lyric sync, each word lights up as it is sung. A small W on the star shows which songs have it.
 - **AI lyric sync** (optional, off until you download it in Settings): once downloaded, a **twin-star** button above the lyrics on Now Playing listens to that song on your graphics card and times the lyrics to your copy of the file, keeping LRCLIB's timing where its own doesn't hold up. For songs with no lyrics (slowed and sped-up edits, say) the same button looks for the real lyrics under the song's other names, using a small speech model to recognise it if the names don't lead anywhere (a further download of about 1 GB, the first time), and fits them to your version (slowed and sped-up songs included). It never writes lyrics itself. It needs an NVIDIA card, Python 3.10+ and ffmpeg, works best on English lyrics, and downloads about 450 MB of tools and models, plus several GB if PyTorch isn't already installed. It all lives in the `ai` folder next to your data; delete that folder to remove it.
 
 **Keeping it running**
