@@ -24,6 +24,7 @@ const SET_ICON = {
   sound: '<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>',
   folder: '<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>',
   update: '<svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 0 1-13 5.1M4.5 12a7.5 7.5 0 0 1 13-5.1M17.5 3.5v3.6h-3.6M6.5 20.5v-3.6h3.6"/></svg>',
+  ai: '<svg viewBox="0 0 24 24"><path d="M10.5 5.5c.7 4.6 3.4 7.3 8 8-4.6.7-7.3 3.4-8 8-.7-4.6-3.4-7.3-8-8 4.6-.7 7.3-3.4 8-8zM18 2.5c.3 2 1.5 3.2 3.5 3.5-2 .3-3.2 1.5-3.5 3.5-.3-2-1.5-3.2-3.5-3.5 2-.3 3.2-1.5 3.5-3.5z"/></svg>',
   warn: '<svg viewBox="0 0 24 24"><path d="M12 4 21 19.5H3zM12 10v4.5M12 17.2v.1"/></svg>',
 };
 const ICON = {
@@ -416,6 +417,7 @@ function syncRecord() {
   else if (S.np) { AsciiVinyl.start(() => !audio.paused); AsciiVinyl.setCover(P.cur?.cover); }
   else AsciiVinyl.stop();
 }
+const wordsOn = () => lsGet('vinyl.words', true) !== false; // word-by-word lyrics
 const concert = () => lsGet('vinyl.concert', false) === true; // Concert mode (off unless asked): the page glow follows the music
 function applyConcert() {
   document.body.dataset.concert = concert() ? 'on' : 'off';
@@ -662,12 +664,36 @@ async function loadLyrics(t, refresh = false) {
   if (res.synced?.length) {
     lyricLines = res.synced;
     box.className = 'lyr';
-    box.innerHTML = lyricLines.map((l, i) => `<p data-i="${i}" data-t="${l.t}">${esc(l.text) || '♪'}</p>`).join('');
+    box.innerHTML = lyricLines.map((l, i) => lyricLineHTML(l, i)).join('');
     highlightLyric(audio.currentTime);
   } else {
     box.className = 'lyr plain';
     box.innerHTML = String(res.plain || '').split('\n').map(l => `<p>${esc(l) || '&nbsp;'}</p>`).join('');
   }
+}
+/* A line is one paragraph; with word times (and Word-by-word lyrics on) each word is its own span so it can light up as it is sung. */
+function lyricLineHTML(l, i) {
+  const tokens = String(l.text || '').split(/\s+/).filter(Boolean);
+  const words = wordsOn() && Array.isArray(l.w) && tokens.length && l.w.length === tokens.length;
+  const inner = words ? tokens.map((tok, k) => `<span class="w" data-t="${l.w[k]}">${esc(tok)}</span>`).join(' ') : (esc(l.text) || '♪');
+  return `<p data-i="${i}" data-t="${l.t}"${words ? ' class="words"' : ''}>${inner}</p>`;
+}
+let wordRaf = 0;
+function tickWords() {
+  wordRaf = 0;
+  const p = $('#lyr')?.children[lyricIdx];
+  if (p?.classList.contains('words')) {
+    const c = audio.currentTime, spans = p._spans || (p._spans = [...p.querySelectorAll('.w')]);
+    let now = -1;
+    for (let k = 0; k < spans.length; k++) { if (+spans[k].dataset.t <= c) now = k; else break; }
+    spans.forEach((s, k) => { s.classList.toggle('sung', k < now); s.classList.toggle('now', k === now); });
+    if (now >= 0) {
+      const a = +spans[now].dataset.t, nextLine = lyricLines[lyricIdx + 1]?.t;
+      const b = now + 1 < spans.length ? +spans[now + 1].dataset.t : Math.min(nextLine ?? a + 1.2, a + 1.5);
+      spans[now].style.setProperty('--p', Math.max(0, Math.min(1, (c - a) / Math.max(0.15, b - a))).toFixed(3));
+    }
+  }
+  if (!audio.paused && S.np) wordRaf = requestAnimationFrame(tickWords);
 }
 /* AI sync is asked for one song at a time. The button is an icon: its colour and tooltip say
    where this song stands. */
@@ -675,15 +701,16 @@ function showAiButton(res) {
   const b = $('#ai-btn'); if (!b) return;
   const state = res.ai, missing = res.status === 'none';
   b.hidden = !state;
-  b.disabled = !['ready', 'failed'].includes(state) || res.source === 'ai-estimated';
+  const needWords = state === 'used' && res.words === false && wordsOn(); // synced by line only: offer word timing
+  b.disabled = !(['ready', 'failed'].includes(state) || needWords) || res.source === 'ai-estimated';
   const labels = missing
     ? { ready: 'Find lyrics with AI', pending: 'Listening…', nothing: 'AI found no lyrics', failed: 'AI failed. Try again' }
-    : { ready: 'AI sync', pending: 'Syncing…', used: 'AI synced', kept: 'AI kept the original timing', failed: 'AI failed. Try again' };
+    : { ready: 'AI sync', pending: 'Syncing…', used: needWords ? 'Add word timing' : 'AI synced', kept: 'AI kept the original timing', failed: 'AI failed. Try again' };
   const found = { 'ai-found': 'Lyrics found by AI', 'ai-estimated': 'Lyrics found, timing estimated' }[res.source];
   b.title = found || labels[state] || '';
   b.setAttribute('aria-label', b.title);
   b.classList.toggle('busy', state === 'pending');
-  b.classList.toggle('done', state === 'used' || !!found);
+  b.classList.toggle('done', (state === 'used' && !needWords) || !!found);
   b.classList.toggle('failed', state === 'failed');
 }
 async function aiSync(t) {
@@ -713,6 +740,7 @@ function awaitAiTiming(t) {
 }
 function highlightLyric(c) {
   if (!lyricLines.length) return;
+  if (audio.paused) tickWords(); else if (!wordRaf) wordRaf = requestAnimationFrame(tickWords);
   let lo = 0, hi = lyricLines.length - 1, i = -1;
   while (lo <= hi) { const m = (lo + hi) >> 1; if (lyricLines[m].t <= c + 0.15) { i = m; lo = m + 1; } else hi = m - 1; }
   if (i === lyricIdx) return;
@@ -1177,7 +1205,7 @@ document.addEventListener('change', async e => {
   const dup = e.target.closest?.('input[data-dup]');
   if (dup && dups) { dups.keep.set(+dup.dataset.dup, dup.value); drawDuplicates(); return; }
   const flag = e.target.closest?.('input[data-pref-flag]');
-  if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; if (flag.dataset.prefFlag === 'concert') applyConcert(); return; }
+  if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; if (flag.dataset.prefFlag === 'concert') applyConcert(); if (flag.dataset.prefFlag === 'words' && P.cur && !P.cur.isPv && S.lyrics) loadLyrics(P.cur); return; }
   const pref = e.target.closest?.('select[data-pref]');
   if (pref) { lsSet('vinyl.' + pref.dataset.pref, pref.value); syncRecord(); return; }
   const el = e.target.closest?.('input[data-setting]'); if (!el) return;
@@ -1201,7 +1229,12 @@ function renderSettings() {
     <section class="set-card "><header><span class="set-ic">${SET_ICON.sound}</span><div><h2>Sound and lyrics</h2><div class="sub">How songs sound and what shows while they play</div></div></header>
       <div class="set-row"><div><b>Volume levelling</b><div class="note">Turns loud songs down so everything plays at a similar volume.</div></div><label class="switch"><input type="checkbox" data-setting="normalize_volume" aria-label="Volume levelling" ${S.settings?.normalize_volume !== false ? 'checked' : ''}><span></span></label></div>
       <div class="set-row"><div><b>Lyrics</b><div class="note">Look up lyrics for your songs and show them in Now Playing.</div></div><label class="switch"><input type="checkbox" data-setting="lyrics_enabled" aria-label="Lyrics" ${S.settings?.lyrics_enabled !== false ? 'checked' : ''}><span></span></label></div>
+    </section>
+    <section class="set-card "><header><span class="set-ic">${SET_ICON.ai}</span><div><h2>AI features</h2><div class="sub">Optional, and they run on your own graphics card</div></div></header>
       <div class="set-row" id="ai-row"><div><b>AI lyric sync</b><div class="note">Checking…</div></div></div>
+      <div class="set-row"><div><b>Word-by-word lyrics</b><div class="note">Lights up each word as it is sung. Needs word timing, which AI lyric sync adds the next time you press the star on a song.</div></div><label class="switch"><input type="checkbox" data-pref-flag="words" aria-label="Word-by-word lyrics" ${wordsOn() ? 'checked' : ''}><span></span></label></div>
+      <div class="set-row" id="ai-words-row" hidden></div>
+      <div class="set-foot">More AI features will show up here.</div>
     </section>
     <section class="set-card "><header><span class="set-ic">${SET_ICON.folder}</span><div><h2>Your library</h2><div class="sub">Where your files live, and keeping them tidy</div></div></header>
       <div class="set-row"><div><b>Folders</b><div class="note">Your songs, and Vinyl's settings, playlists and history files.</div></div><div class="set-btns"><button class="pill-btn ghost" data-act="open-folder" data-which="library">Songs folder</button><button class="pill-btn ghost" data-act="open-folder" data-which="data">Data folder</button></div></div>
@@ -1238,6 +1271,11 @@ async function refreshAiSync() {
     : d.installed ? `<label class="switch"><input type="checkbox" data-setting="ai_sync" aria-label="AI lyric sync" ${d.enabled ? 'checked' : ''}><span></span></label>`
     : d.reason ? '' : '<button class="pill-btn ghost" data-act="install-aisync">Download</button>';
   row.innerHTML = `<div><b>AI lyric sync</b><div class="note">${esc(note)}</div></div>${control}`;
+  const wr = $('#ai-words-row');
+  if (wr) {
+    wr.hidden = !(d.enabled && d.unworded > 0);
+    if (!wr.hidden) wr.innerHTML = `<div><b>Add word timing</b><div class="note">${plural(d.unworded, 'song')} you synced earlier ${d.unworded === 1 ? 'has' : 'have'} line timing only. This times ${d.unworded === 1 ? 'it' : 'them'} again in the background, one at a time.</div></div><button class="pill-btn ghost" data-act="add-word-timing">Add to ${d.unworded === 1 ? 'it' : 'all'}</button>`;
+  }
   if (d.installing || (d.enabled && d.remaining)) aiSyncTimer = setTimeout(refreshAiSync, 3000);
 }
 async function wipe(kind) {
@@ -2522,6 +2560,11 @@ document.addEventListener('click', async e => {
       case 'delete-playlists': wipe('playlists'); return;
       case 'delete-all': wipe('all'); return;
       case 'play-pv': playPv(d.key, actEl); return;
+      case 'add-word-timing': {
+        if (!await modal({ title: 'Add word timing?', text: 'Vinyl times each song you synced earlier once more, in the background, so every word can light up as it is sung. It can take a while for a big library, and you can keep listening.', ok: 'Add' })) return;
+        try { const r = await api('/api/aisync/words', { method: 'POST' }); toast(`Timing ${plural(r.queued, 'song')}…`); } catch (e) { toast(e.message); }
+        refreshAiSync(); return;
+      }
       case 'set-pref': lsSet('vinyl.' + d.prefKey, d.val); syncRecord(); if (route.name === 'settings') renderSettings(); return;
       case 'add-album': { const items = (S.albumMore || []).filter(i => !owned(i)); toast(`Adding ${plural(items.length, 'song')}…`); autoAddNews(items, null).then(() => { if (route.name === 'album') renderRoute(true); }); return; }
       case 'add-top': { const items = (S.view?.items || []).filter(i => !owned(i)).slice(0, 10); toast(`Adding ${items.length} songs…`); autoAddNews(items, null); return; }

@@ -32,6 +32,7 @@ STRAY_SECONDS = 1.5  # a line further off than this...
 STRAY_CONFIDENCE = 0.5  # ...and less sure than this, keeps LRCLIB's timing
 WILD_SECONDS = 4.0  # further off than this is a mistake however sure the model is
 PLAIN_CONFIDENCE = 0.25  # untimed lyrics: nothing to compare with, so ask for this on average
+MAX_LINE_SECONDS = 15.0  # no sung line lasts longer; word times that say otherwise are a mistake
 
 TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
 
@@ -101,6 +102,26 @@ _state_lock = threading.Lock()
 _install = {"installing": False, "step": None, "error": None}
 
 
+def without_words() -> list:
+    """Songs the AI has timed, line by line, that have no word times yet."""
+    out = []
+    for path in library.find_track_paths():
+        entry = _cached(path)
+        ai = entry.get("ai") if entry else None
+        synced = ai.get("synced") if isinstance(ai, dict) else None
+        if synced and not any(line.get("w") for line in synced):
+            out.append(path.name)
+    return out
+
+
+def enqueue_words() -> int:
+    """Times every such song again, this time with word times. Returns how many were queued."""
+    names = without_words() if enabled() else []
+    for name in names:
+        enqueue(name)
+    return len(names)
+
+
 def status() -> dict:
     reason = None
     if not installed():
@@ -114,7 +135,8 @@ def status() -> dict:
         state = dict(_install)
     with _queue_lock:
         left = len(_queue) + (1 if _current else 0)
-    return {**state, "installed": installed(), "enabled": enabled(), "reason": reason, "remaining": left}
+    return {**state, "installed": installed(), "enabled": enabled(), "reason": reason, "remaining": left,
+            "unworded": len(without_words()) if enabled() else 0}
 
 
 def _run(args: list) -> None:
@@ -193,9 +215,25 @@ def _signature(path: Path, lines: list) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 
-def merge(lines: list, starts: list, conf: list):
+def word_times(row, t: float):
+    """One time per word of a line, from the AI's: gaps filled in and never going backwards, and none before the
+    line's own start. None when too few words were heard, or the line would run implausibly long."""
+    if not row or sum(1 for x in row if x is not None) < 0.6 * len(row):
+        return None
+    out, last = [], t
+    for x in row:
+        last = max(last, x if x is not None else last)
+        out.append(round(last, 2))
+    return out if out[-1] - t <= MAX_LINE_SECONDS else None
+
+
+def merge(lines: list, starts: list, conf: list, words: list = None):
     """The timed lines to show, from the AI's line starts and LRCLIB's timing where there is one.
-    None when the AI's result can't be trusted."""
+    Lines timed by the AI also get `w`, when its word times are there. None when the AI's result can't be trusted."""
+    def with_words(i: int, line: dict) -> dict:
+        row = word_times(words[i], line["t"]) if words and i < len(words) else None
+        return {**line, "w": row} if row else line
+
     timed = [i for i, s in enumerate(starts) if s is not None]
     wordy = sum(1 for line in lines if line["text"])
     if not timed or len(timed) < 0.7 * wordy:  # e.g. lyrics in another alphabet
@@ -206,7 +244,8 @@ def merge(lines: list, starts: list, conf: list):
         out, last = [], 0.0
         for i, line in enumerate(lines):
             last = max(last, starts[i] if starts[i] is not None else last)
-            out.append({"t": round(last, 2), "text": line["text"]})
+            entry = {"t": round(last, 2), "text": line["text"]}
+            out.append(with_words(i, entry) if starts[i] is not None else entry)
         return out
     shift = statistics.median(starts[i] - lines[i]["t"] for i in timed)
     off = {i: abs(starts[i] - lines[i]["t"] - shift) for i in timed}
@@ -218,7 +257,8 @@ def merge(lines: list, starts: list, conf: list):
             off[i] > WILD_SECONDS or (off[i] > STRAY_SECONDS and conf[i] < STRAY_CONFIDENCE))
         t = starts[i] if i in off and not stray else line["t"] + shift
         last = max(last, t)  # lines never run backwards
-        out.append({"t": round(last, 2), "text": line["text"]})
+        entry = {"t": round(last, 2), "text": line["text"]}
+        out.append(with_words(i, entry) if i in off and not stray else entry)
     return out
 
 
@@ -341,7 +381,7 @@ def _find_lyrics(path: Path, ask) -> None:
             reply = ask({"path": str(path), "lines": [line["text"] for line in lines], "speed": speed})
             if "error" in reply:
                 raise RuntimeError(reply["error"])
-            synced = merge(lines, reply["starts"], reply["conf"])
+            synced = merge(lines, reply["starts"], reply["conf"], reply.get("words"))
             if synced:
                 _save_found(path, synced, "ai-found")
                 return True
@@ -398,7 +438,7 @@ def apply(path: Path, result: dict) -> dict:
     if lines and isinstance(ai, dict) and ai.get("sig") == _signature(path, lines):
         if not ai.get("synced"):
             return {**result, "ai": "kept"}
-        return {**result, "synced": ai["synced"], "offset": 0, "ai": "used"}
+        return {**result, "synced": ai["synced"], "offset": 0, "ai": "used", "words": any(line.get("w") for line in ai["synced"])}
     with _queue_lock:
         if path.name == _current or path.name in _queue:
             return {**result, "ai": "pending"}
@@ -502,7 +542,7 @@ def _start_worker() -> subprocess.Popen:
 def _save(path: Path, lines: list, reply: dict, speed: float = 1.0) -> None:
     """Keeps the outcome, including "no good" (so the song isn't tried again every start)."""
     stretched = [{**line, "t": None if line["t"] is None else line["t"] * speed} for line in lines]
-    synced = merge(stretched, reply["starts"], reply["conf"])
+    synced = merge(stretched, reply["starts"], reply["conf"], reply.get("words"))
     with lock():
         entry = _cached(path)
         if entry is None or _lines(entry["result"]) != lines:

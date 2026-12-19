@@ -3,7 +3,8 @@ itself never imports PyTorch.
 
 `--setup` downloads the models and checks the GPU. Otherwise it reads one JSON job per line on
 stdin ({"path": ..., "lines": [...]}) and answers each with one JSON line on stdout: when each
-line is sung ({"starts": [...], "conf": [...]}, null where a line has no words) or {"error": ...}.
+line is sung ({"starts": [...], "conf": [...], "words": [[...]]}, null where a line has no words; "words" has
+one start per whitespace-separated word of each line) or {"error": ...}.
 "speed" is how much longer the file is than the original song (a slowed edit). A job with
 "transcribe" and no lines says what it hears ({"heard": [...]}), used only to search for the
 real lyrics.
@@ -34,18 +35,31 @@ def viterbi(lp, lines: list, vocab: dict):
     frames and confidences, None for lines without words."""
     star, blank = -1, vocab["<pad>"]
     tokens, owner = [star], [None]
+    mark: dict = {}  # token index of a word's first letter -> (line, word)
+    firsts = []  # per line, per whitespace-separated word: the index of its first sung word, or None
     for i, line in enumerate(lines):
-        words = words_of(line)
+        words, first = [], []
+        for piece in line.split():
+            sung = words_of(piece)
+            first.append(len(words) if sung else None)
+            words.extend(sung)
+        firsts.append(first)
         if words:
-            for ch in "|".join(words):
-                tokens.append(vocab[ch])
-                owner.append(i)
+            for k, word in enumerate(words):
+                if k:
+                    tokens.append(vocab["|"])
+                    owner.append(i)
+                mark[len(tokens)] = (i, k)
+                for ch in word:
+                    tokens.append(vocab[ch])
+                    owner.append(i)
             tokens.append(star)
             owner.append(None)
     frames_n, n = len(lp), len(tokens)
     starts, conf = [None] * len(lines), [None] * len(lines)
+    word_at: dict = {}
     if n == 1 or frames_n < n:
-        return starts, conf
+        return starts, conf, [[None] * len(f) for f in firsts]
     wildcard = np.delete(lp, blank, 1).max(1) - 1.0
     tok = np.array(tokens)
     is_star = tok == star
@@ -78,6 +92,8 @@ def viterbi(lp, lines: list, vocab: dict):
         if s % 2:
             j = (s - 1) // 2
             i = owner[j]
+            if j in mark:
+                word_at[mark[j]] = t  # likewise the earliest frame of each word
             if i is not None:
                 starts[i] = t  # walking backwards, so the last write is the earliest frame
                 probs.setdefault(i, {}).setdefault(j, 0.0)
@@ -85,7 +101,8 @@ def viterbi(lp, lines: list, vocab: dict):
         s -= int(back[t, s])
     for i, by_token in probs.items():
         conf[i] = round(sum(by_token.values()) / len(by_token), 3)
-    return starts, conf
+    words = [[None if k is None else word_at.get((i, k)) for k in first] for i, first in enumerate(firsts)]
+    return starts, conf, words
 
 
 class Models:
@@ -180,9 +197,10 @@ def main() -> None:
                 speed = job.get("speed", 1.0)
                 speed = RATE / (round(RATE / speed / 100) * 100)  # what `vocals` really does
                 lp = models.emissions(models.vocals(job["path"], ffmpeg, speed))
-                starts, conf = viterbi(lp, job["lines"], models.vocab)
+                starts, conf, words = viterbi(lp, job["lines"], models.vocab)
                 seconds = [None if f is None else round(f * HOP / RATE * speed, 2) for f in starts]
-                reply = {"starts": seconds, "conf": conf}
+                spoken = [[None if f is None else round(f * HOP / RATE * speed, 2) for f in row] for row in words]
+                reply = {"starts": seconds, "conf": conf, "words": spoken}
         except Exception as e:  # one bad song must not stop the rest
             reply = {"error": f"{type(e).__name__}: {e}"}
         out.write(json.dumps(reply) + "\n")

@@ -603,6 +603,8 @@ def route(req: Request) -> Response:
             if not file or not file.is_file():
                 return not_found()
             return ok({"started": True}) if aisync.enqueue(file.name) else err(400, "AI lyric sync is off")
+        case ("POST", ["api", "aisync", "words"]):
+            return ok({"queued": aisync.enqueue_words()})
         case ("POST", ["api", "aisync", "install"]):
             return json_response(202, {"started": aisync.install()})
 

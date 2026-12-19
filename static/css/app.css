@@ -312,6 +312,11 @@ body.playing .row.now:hover .num svg.pa{display:block}
 .lyr p:hover{color:rgba(255,255,255,.6)}
 .lyr p.past{color:rgba(255,255,255,.5)}
 .lyr p.cur{color:#fff;transform:scale(1.02)}
+/* word by word: unsung words wait, sung ones are lit, and the word being sung fills as it goes */
+.lyr p.words.cur{color:rgba(255,255,255,.38)}
+.lyr p.words.cur .w{transition:color .15s}
+.lyr p.words.cur .w.sung{color:#fff}
+.lyr p.words.cur .w.now{--p:0;color:transparent;background:linear-gradient(90deg,#fff calc(var(--p) * 100%),rgba(255,255,255,.38) calc(var(--p) * 100%));-webkit-background-clip:text;background-clip:text}
 .lyr.plain{mask-image:none;padding:12px 0}
 .lyr.plain p{font:500 16px/1.55 var(--font);color:rgba(255,255,255,.85);cursor:default;padding:1px 0}
 
@@ -638,6 +643,8 @@ body[data-concert=off] .view,body[data-concert=off] .stage{background:var(--bg)}
 .set-card .note{margin-top:3px;max-width:52ch}
 .set-card .pill-btn.ghost{background:var(--raise)}
 .set-card .pill-btn.ghost:hover{background:var(--hover);box-shadow:inset 0 0 0 1px var(--line)}
+.set-row[hidden]{display:none}
+.set-foot{color:var(--faint);font-size:12.5px;padding:12px 0 6px}
 .set-card.danger .set-ic{color:var(--danger)}
 .set-card.danger{background:color-mix(in srgb,var(--danger) 7%,var(--surface))}
 .seg{display:inline-flex;gap:2px;padding:3px;border-radius:99px;background:var(--bg);flex:none}
@@ -694,6 +701,9 @@ body.playing
   .lyr p:hover{color:rgba(0,0,0,.6)}
   .lyr p.past{color:rgba(0,0,0,.5)}
   .lyr p.cur{color:#1d1d1f}
+  .lyr p.words.cur{color:rgba(0,0,0,.35)}
+  .lyr p.words.cur .w.sung{color:#1d1d1f}
+  .lyr p.words.cur .w.now{background:linear-gradient(90deg,#1d1d1f calc(var(--p) * 100%),rgba(0,0,0,.35) calc(var(--p) * 100%));-webkit-background-clip:text;background-clip:text}
   .lyr.plain p{color:rgba(0,0,0,.85)}
   .pv-note{background:rgba(0,0,0,.06)}
   .platter{box-shadow:0 30px 70px rgba(0,0,0,.28),inset 0 0 0 1px rgba(255,255,255,.06)}
