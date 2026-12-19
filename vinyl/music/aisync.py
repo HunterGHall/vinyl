@@ -435,13 +435,16 @@ def apply(path: Path, result: dict) -> dict:
     if missing and entry.get("searched") == VERSION:
         return {**result, "ai": "nothing"}
     ai = entry.get("ai")
+    with _queue_lock:
+        queued = path.name == _current or path.name in _queue
     if lines and isinstance(ai, dict) and ai.get("sig") == _signature(path, lines):
         if not ai.get("synced"):
-            return {**result, "ai": "kept"}
-        return {**result, "synced": ai["synced"], "offset": 0, "ai": "used", "words": any(line.get("w") for line in ai["synced"])}
-    with _queue_lock:
-        if path.name == _current or path.name in _queue:
-            return {**result, "ai": "pending"}
+            return {**result, "ai": "pending" if queued else "kept"}
+        # a song being timed again (for word times) still shows its current timing, and says it is busy
+        return {**result, "synced": ai["synced"], "offset": 0, "ai": "pending" if queued else "used",
+                "words": any(line.get("w") for line in ai["synced"])}
+    if queued:
+        return {**result, "ai": "pending"}
     return {**result, "ai": "failed" if path.name in _failed else "ready"}
 
 

@@ -695,18 +695,18 @@ async function loadLyrics(t, refresh = false) {
   const box = $('#lyr'); if (!box) return;
   if (res.status !== 'found') {
     const msg = { none: 'No lyrics found for this song.', instrumental: 'Instrumental.', disabled: 'Lyrics are turned off.', error: "Couldn't reach the lyrics service." }[res.status] || 'No lyrics.';
-    box.innerHTML = `<p class="note">${msg}</p>`; showAiSyncing(res.ai, res.status === 'none'); return;
+    box.innerHTML = `<p class="note">${msg}</p>`; showAiSyncing(res.ai); return;
   }
   if (res.synced?.length) {
     lyricLines = res.synced;
     box.className = 'lyr';
     box.innerHTML = lyricLines.map((l, i) => lyricLineHTML(l, i)).join('');
     highlightLyric(audio.currentTime);
-    showAiSyncing(res.ai, false);
+    showAiSyncing(res.ai);
   } else {
     box.className = 'lyr plain';
     box.innerHTML = String(res.plain || '').split('\n').map(l => `<p>${esc(l) || '&nbsp;'}</p>`).join('');
-    showAiSyncing(res.ai, false);
+    showAiSyncing(res.ai);
   }
 }
 /* A line is one paragraph; with word times (and Word-by-word lyrics on) each word is its own span so it can light up as it is sung. */
@@ -735,18 +735,12 @@ function tickWords() {
 }
 /* AI sync is asked for one song at a time. The button is an icon: its colour and tooltip say
    where this song stands. */
-function showAiSyncing(state, missing) {
-  const box = $('#lyr'); if (!box) return;
-  const busy = state === 'pending';
-  box.classList.toggle('syncing', busy);
-  let chip = $('#ai-chip');
-  if (!busy) { chip?.remove(); return; }
-  if (!chip) { chip = document.createElement('div'); chip.id = 'ai-chip'; chip.className = 'ai-chip'; chip.innerHTML = '<span class="eq"><i></i><i></i><i></i><i></i></span><span class="msg"></span>'; box.before(chip); }
-  chip.querySelector('.msg').textContent = missing ? 'Listening for lyrics…' : 'Syncing lyrics…';
+function showAiSyncing(state) {
+  $('#lyr')?.classList.toggle('syncing', state === 'pending');
 }
 function showAiButton(res) {
   const b = $('#ai-btn'); if (!b) return;
-  showAiSyncing(res.ai, res.status === 'none');
+  showAiSyncing(res.ai);
   const state = res.ai, missing = res.status === 'none';
   b.hidden = !state;
   const needWords = state === 'used' && res.words === false && wordsOn(); // synced by line only: offer word timing
@@ -785,7 +779,7 @@ function awaitAiTiming(t) {
     else if (res.source === 'ai-estimated') toast('Lyrics found. The timing is an estimate');
     lyricCache.set(t.id, res);
     if (lyricFor === t.id) loadLyrics(t);
-  }, 4000);
+  }, 2000);
 }
 /* Scrolling the lyrics by hand pauses the auto-follow for a few seconds, so a new line doesn't snatch the view back. */
 let lyricBrowsedAt = 0;
