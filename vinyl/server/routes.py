@@ -7,6 +7,7 @@ import math
 import os
 import shutil
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from ..base import store, util
 from ..base.store import lock, paths
 from ..library import importer, tools
 from ..music import aisync, discover, download, lyrics
-from ..system import deps, mediakeys, opener, smtc, update
+from ..system import deps, discord, mediakeys, opener, smtc, update
 
 MAX_BODY = 10_000_000
 
@@ -302,15 +303,19 @@ def lyrics_offset(track_id: str, body: dict) -> Response:
 def update_settings(body: dict) -> Response:
     with lock():
         s = library.load_settings()
-        for key in ("normalize_volume", "lyrics_enabled", "ai_sync"):
+        for key in ("normalize_volume", "lyrics_enabled", "ai_sync", "discord_presence"):
             if isinstance(body.get(key), bool):
                 s[key] = body[key]
+        app_id = str(body.get("discord_app_id", s["discord_app_id"])).strip()
+        if app_id == "" or discord.valid_id(app_id):
+            s["discord_app_id"] = app_id
         if body.get("transition_mode") in library.TRANSITION_MODES:
             s["transition_mode"] = body["transition_mode"]
         seconds = _number(body.get("crossfade_seconds"))
         if seconds is not None and 1 <= seconds <= 12:
             s["crossfade_seconds"] = seconds
         library.save_settings(s)
+    discord.configure(s["discord_presence"], s["discord_app_id"])
     return ok(s)
 
 
@@ -710,7 +715,16 @@ def route(req: Request) -> Response:
             b = req.obj()
             smtc.update(str(b.get("title") or "")[:200], str(b.get("artist") or "")[:200], str(b.get("album") or "")[:200],
                         str(b.get("cover") or "")[:500], bool(b.get("playing")), float(_number(b.get("position")) or 0), float(_number(b.get("duration")) or 0))
+            settings = library.load_settings()
+            discord.update(settings["discord_presence"], settings["discord_app_id"], {
+                "title": str(b.get("title") or "")[:200], "artist": str(b.get("artist") or "")[:200], "album": str(b.get("album") or "")[:200],
+                "playing": bool(b.get("playing")), "position": float(_number(b.get("position")) or 0), "duration": float(_number(b.get("duration")) or 0)})
             return ok({"enabled": smtc.enabled()})
+        case ("GET", ["api", "discord"]):
+            settings = library.load_settings()
+            discord.configure(settings["discord_presence"], settings["discord_app_id"])
+            time.sleep(0.4)  # a moment for the worker to try Discord, so the answer is current
+            return ok(discord.status())
         case ("GET", ["api", "deps"]):
             return ok(deps.status())
         case ("POST", ["api", "deps", "install"]):
