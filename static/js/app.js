@@ -424,16 +424,22 @@ const wordsOn = () => lsGet('vinyl.words', true) !== false; // word-by-word lyri
 const lyricOffset = () => (+lsGet('vinyl.lyricOffset', 0) || 0) / 1000;
 const lyricTime = () => audio.currentTime + lyricOffset();
 const concert = () => lsGet('vinyl.concert', false) === true; // Concert mode (off unless asked): the page glow follows the music
+const hype = () => lsGet('vinyl.hype', false) === true; // Hype mode (off unless asked): Concert's glow plus a light show behind Now Playing
+const glowOn = () => concert() || hype();
+const syncHypeSwitch = () => { const s = $('#hype-switch'); if (s) s.checked = hype(); };
 function applyConcert() {
-  document.body.dataset.concert = concert() ? 'on' : 'off';
-  if (!concert()) { Beat.stop(); Beat.colors(null); return; }
+  document.body.dataset.concert = glowOn() ? 'on' : 'off';
+  $('#hype-btn')?.classList.toggle('on', hype());
+  if (hype()) Hype.start(); else Hype.stop();
+  if (!glowOn()) { Beat.stop(); Beat.colors(null); return; }
   if (!audio.paused && audio.src) Beat.start(audio);
   coverPalette(P.cur?.cover).then(p => Beat.colors(p));
 }
 const spinCover = () => lsGet('vinyl.spincover', false) === true; // the cover stays still unless asked to turn
 document.body.dataset.record = record();
 document.body.dataset.spincover = spinCover() ? 'on' : 'off';
-document.body.dataset.concert = concert() ? 'on' : 'off';
+document.body.dataset.concert = glowOn() ? 'on' : 'off';
+document.body.dataset.hype = hype() ? 'on' : 'off';
 
 /* Smooth scrolling: the mouse wheel glides instead of jumping a notch at a time, in the pages, song lists, lyrics and menus. */
 const smoothOn = () => lsGet('vinyl.smooth', true) !== false;
@@ -475,7 +481,7 @@ function loadTrack(id, autoplay, resumeAt = 0) {
   P.cur = t; P.recorded = !!t.isPv;
   (record() === 'real' ? RealVinyl : AsciiVinyl).setCover(t.cover);
   lsSet('vinyl.cover', t.cover || null);
-  coverPalette(t.cover).then(p => { if (concert()) Beat.colors(p); }); // Concert mode: the glow takes the cover's colors
+  coverPalette(t.cover).then(p => { if (glowOn()) Beat.colors(p); }); // Concert mode: the glow takes the cover's colors
   coverColor(t.cover, 1.05).then(c => { $('#stage').style.setProperty('--tint', c || '#2c2c2f'); if (c) lsSet('vinyl.tint', c); });
   if (t.isPv) { // not in the library yet: download it, then play the real file
     audio.pause(); audio.removeAttribute('src');
@@ -541,7 +547,7 @@ function syncControls() {
   $('#toggle-np').classList.toggle('on', S.np);
 }
 
-audio.addEventListener('play', () => { try { navigator.mediaSession.playbackState = 'playing'; } catch { /* unsupported */ } document.body.classList.add('playing'); document.body.classList.remove('paused'); if (concert()) Beat.start(audio); $('#b-play').innerHTML = ICON.pause; $('#b-play').title = 'Pause'; });
+audio.addEventListener('play', () => { try { navigator.mediaSession.playbackState = 'playing'; } catch { /* unsupported */ } document.body.classList.add('playing'); document.body.classList.remove('paused'); if (glowOn()) Beat.start(audio); $('#b-play').innerHTML = ICON.pause; $('#b-play').title = 'Pause'; });
 audio.addEventListener('pause', () => { try { navigator.mediaSession.playbackState = 'paused'; } catch { /* unsupported */ } document.body.classList.remove('playing'); document.body.classList.add('paused'); Beat.stop(); $('#b-play').innerHTML = ICON.play; $('#b-play').title = 'Play'; });
 audio.addEventListener('ended', () => next(true));
 audio.addEventListener('error', () => { if (P.cur) { toast(`Couldn't play ${P.cur.title}`); setTimeout(() => next(true), 600); } });
@@ -583,7 +589,7 @@ function applyNPState() {
   document.body.classList.toggle('lyrics-off', !S.lyrics);
   $('#nav-np')?.classList.toggle('on', S.np);
   lsSet('vinyl.np', S.np); lsSet('vinyl.lyrics', S.lyrics); syncControls();
-  syncRecord(); if (S.np) renderNP();
+  syncRecord(); if (S.np) { renderNP(); Hype.wake(); }
 }
 
 /* The desktop window shows what is playing in the Windows media overlay, named "Vinyl" (see vinyl/system/smtc.py). */
@@ -821,7 +827,7 @@ function unitsHTML(units) {
 }
 function lyricLineHTML(g, i) {
   const words = wordsOn();
-  const main = g.tokens.length ? `<span class="main">${words ? unitsHTML(g.units) : esc(g.tokens.join(' '))}</span>` : '';
+  const main = g.tokens.length ? `<span class="lmain">${words ? unitsHTML(g.units) : esc(g.tokens.join(' '))}</span>` : '';
   const subs = g.subs.map(x => `<span class="sub${words ? ' words' : ''}" data-t="${x.t}" data-e="${x.e}">${words ? unitsHTML(x.units) : esc(x.text)}</span>`).join('');
   return `<p data-i="${i}" data-t="${g.t}"${words ? ' class="words"' : ''}>${main + subs || '♪'}</p>`;
 }
@@ -860,7 +866,7 @@ function tickWords() {
   if (p) {
     tickSubs(p, c, true);
     if (p.classList.contains('words')) {
-      const main = p.querySelector('.main');
+      const main = p.querySelector('.lmain');
       if (main) fillWords([...(main._w || (main._w = main.querySelectorAll('.w')))], c);
     }
   }
@@ -1441,7 +1447,7 @@ document.addEventListener('change', async e => {
   const dup = e.target.closest?.('input[data-dup]');
   if (dup && dups) { dups.keep.set(+dup.dataset.dup, dup.value); drawDuplicates(); return; }
   const flag = e.target.closest?.('input[data-pref-flag]');
-  if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; if (flag.dataset.prefFlag === 'concert') applyConcert(); if (flag.dataset.prefFlag === 'smooth') applySmooth(); if (flag.dataset.prefFlag === 'words' && P.cur && !P.cur.isPv && S.lyrics) loadLyrics(P.cur); return; }
+  if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; if (flag.dataset.prefFlag === 'concert' || flag.dataset.prefFlag === 'hype') applyConcert(); if (flag.dataset.prefFlag === 'smooth') applySmooth(); if (flag.dataset.prefFlag === 'words' && P.cur && !P.cur.isPv && S.lyrics) loadLyrics(P.cur); return; }
   const pref = e.target.closest?.('select[data-pref]');
   if (pref) { lsSet('vinyl.' + pref.dataset.pref, pref.value); syncRecord(); return; }
   const el = e.target.closest?.('input[data-setting]'); if (!el) return;
@@ -1461,6 +1467,7 @@ function renderSettings() {
       <div class="set-row"><div><b>Record</b><div class="note">How the record looks in Now Playing.</div></div><div class="seg" role="group" aria-label="Record style"><button class="${record() === 'real' ? 'on' : ''}" data-act="set-pref" data-pref-key="record" data-val="real">Real vinyl</button><button class="${record() === 'ascii' ? 'on' : ''}" data-act="set-pref" data-pref-key="record" data-val="ascii">ASCII</button></div></div>
       <div class="set-row"><div><b>Spin the cover</b><div class="note">With the real vinyl, the album cover on the label turns with the record. Off by default, so the cover stays still.</div></div><label class="switch"><input type="checkbox" data-pref-flag="spincover" aria-label="Spin the cover" ${spinCover() ? 'checked' : ''}><span></span></label></div>
       <div class="set-row"><div><b>Concert mode</b><div class="note">The glow behind every page and Now Playing takes your album’s colors and pulses with the music: bass, mids and highs each move their own part.</div></div><label class="switch"><input type="checkbox" data-pref-flag="concert" aria-label="Concert mode" ${concert() ? 'checked' : ''}><span></span></label></div>
+      <div class="set-row"><div><b>Hype mode</b><div class="note">A light show behind Now Playing: a ring of bars around the record that follows the music, rings and sparks on every bass hit, lyrics that pulse with the beat, and a flash when the music drops. It uses Concert mode's glow. Flashes are gentle, but turn it off if flashing lights bother you.</div></div><label class="switch"><input type="checkbox" data-pref-flag="hype" id="hype-switch" aria-label="Hype mode" ${hype() ? 'checked' : ''}><span></span></label></div>
     </section>
     <section class="set-card "><header><span class="set-ic">${SET_ICON.view}</span><div><h2>Interface</h2><div class="sub">How the app moves</div></div></header>
       <div class="set-row"><div><b>Smooth scrolling</b><div class="note">The mouse wheel glides through pages, song lists and lyrics instead of jumping, and the lyrics follow the song smoothly.</div></div><label class="switch"><input type="checkbox" data-pref-flag="smooth" aria-label="Smooth scrolling" ${smoothOn() ? 'checked' : ''}><span></span></label></div>
@@ -2825,6 +2832,7 @@ document.addEventListener('click', async e => {
       case 'delete-all': wipe('all'); return;
       case 'play-pv': playPv(d.key, actEl); return;
       case 'lyr-jump': jumpToLyric(); return;
+      case 'hype': lsSet('vinyl.hype', !hype()); applyConcert(); syncHypeSwitch(); return;
       case 'lyr-offset': {
         const next = actEl.dataset.val === '0' ? 0 : Math.max(-1000, Math.min(1000, (+lsGet('vinyl.lyricOffset', 0) || 0) + +actEl.dataset.val));
         lsSet('vinyl.lyricOffset', next);
