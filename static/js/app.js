@@ -24,6 +24,7 @@ const SET_ICON = {
   sound: '<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>',
   folder: '<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>',
   update: '<svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 0 1-13 5.1M4.5 12a7.5 7.5 0 0 1 13-5.1M17.5 3.5v3.6h-3.6M6.5 20.5v-3.6h3.6"/></svg>',
+  view: '<svg viewBox="0 0 24 24"><path d="M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4"/></svg>',
   ai: '<svg viewBox="0 0 24 24"><path d="M10.5 5.5c.7 4.6 3.4 7.3 8 8-4.6.7-7.3 3.4-8 8-.7-4.6-3.4-7.3-8-8 4.6-.7 7.3-3.4 8-8zM18 2.5c.3 2 1.5 3.2 3.5 3.5-2 .3-3.2 1.5-3.5 3.5-.3-2-1.5-3.2-3.5-3.5 2-.3 3.2-1.5 3.5-3.5z"/></svg>',
   warn: '<svg viewBox="0 0 24 24"><path d="M12 4 21 19.5H3zM12 10v4.5M12 17.2v.1"/></svg>',
 };
@@ -429,6 +430,41 @@ const spinCover = () => lsGet('vinyl.spincover', false) === true; // the cover s
 document.body.dataset.record = record();
 document.body.dataset.spincover = spinCover() ? 'on' : 'off';
 document.body.dataset.concert = concert() ? 'on' : 'off';
+
+/* Smooth scrolling: the mouse wheel glides instead of jumping a notch at a time, in the pages, song lists, lyrics and menus. */
+const smoothOn = () => lsGet('vinyl.smooth', true) !== false;
+const applySmooth = () => { document.body.dataset.smooth = smoothOn() ? 'on' : 'off'; };
+applySmooth();
+const SMOOTH_BOXES = '.view, .lib-list, .lyr, .menu, .pick-list, .md.fold.open';
+const glide = new WeakMap(); // box -> { to, raf }
+function scrollableAbove(el) {
+  for (let b = el.closest?.(SMOOTH_BOXES); b; b = b.parentElement?.closest(SMOOTH_BOXES)) {
+    if (b.scrollHeight > b.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(b).overflowY)) return b;
+  }
+  return null;
+}
+document.addEventListener('wheel', e => {
+  if (!smoothOn() || e.ctrlKey || e.shiftKey || e.defaultPrevented || !e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  const box = scrollableAbove(e.target); if (!box) return;
+  const max = box.scrollHeight - box.clientHeight;
+  const g = glide.get(box) || { to: box.scrollTop, raf: 0 };
+  if (!g.raf) g.to = box.scrollTop;
+  const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? box.clientHeight : 1;
+  const next = Math.max(0, Math.min(max, g.to + e.deltaY * unit));
+  // at an end, let the wheel pass on (a list inside a page scrolls the page once it can't go further)
+  if (next === g.to && (g.to <= 0 || g.to >= max)) { const outer = box.parentElement && scrollableAbove(box.parentElement); if (!outer) return; }
+  e.preventDefault();
+  g.to = next; glide.set(box, g);
+  if (g.raf) return;
+  box.style.scrollBehavior = 'auto';
+  const step = () => {
+    const d = g.to - box.scrollTop;
+    if (Math.abs(d) < 0.5) { box.scrollTop = g.to; g.raf = 0; box.style.scrollBehavior = ''; return; }
+    box.scrollTop += d * 0.18 + Math.sign(d) * 0.3;
+    g.raf = requestAnimationFrame(step);
+  };
+  g.raf = requestAnimationFrame(step);
+}, { passive: false });
 function loadTrack(id, autoplay, resumeAt = 0) {
   const t = trackOf(id); if (!t) return;
   P.cur = t; P.recorded = !!t.isPv;
@@ -659,16 +695,18 @@ async function loadLyrics(t, refresh = false) {
   const box = $('#lyr'); if (!box) return;
   if (res.status !== 'found') {
     const msg = { none: 'No lyrics found for this song.', instrumental: 'Instrumental.', disabled: 'Lyrics are turned off.', error: "Couldn't reach the lyrics service." }[res.status] || 'No lyrics.';
-    box.innerHTML = `<p class="note">${msg}</p>`; return;
+    box.innerHTML = `<p class="note">${msg}</p>`; showAiSyncing(res.ai, res.status === 'none'); return;
   }
   if (res.synced?.length) {
     lyricLines = res.synced;
     box.className = 'lyr';
     box.innerHTML = lyricLines.map((l, i) => lyricLineHTML(l, i)).join('');
     highlightLyric(audio.currentTime);
+    showAiSyncing(res.ai, false);
   } else {
     box.className = 'lyr plain';
     box.innerHTML = String(res.plain || '').split('\n').map(l => `<p>${esc(l) || '&nbsp;'}</p>`).join('');
+    showAiSyncing(res.ai, false);
   }
 }
 /* A line is one paragraph; with word times (and Word-by-word lyrics on) each word is its own span so it can light up as it is sung. */
@@ -697,8 +735,18 @@ function tickWords() {
 }
 /* AI sync is asked for one song at a time. The button is an icon: its colour and tooltip say
    where this song stands. */
+function showAiSyncing(state, missing) {
+  const box = $('#lyr'); if (!box) return;
+  const busy = state === 'pending';
+  box.classList.toggle('syncing', busy);
+  let chip = $('#ai-chip');
+  if (!busy) { chip?.remove(); return; }
+  if (!chip) { chip = document.createElement('div'); chip.id = 'ai-chip'; chip.className = 'ai-chip'; chip.innerHTML = '<span class="eq"><i></i><i></i><i></i><i></i></span><span class="msg"></span>'; box.before(chip); }
+  chip.querySelector('.msg').textContent = missing ? 'Listening for lyrics…' : 'Syncing lyrics…';
+}
 function showAiButton(res) {
   const b = $('#ai-btn'); if (!b) return;
+  showAiSyncing(res.ai, res.status === 'none');
   const state = res.ai, missing = res.status === 'none';
   b.hidden = !state;
   const needWords = state === 'used' && res.words === false && wordsOn(); // synced by line only: offer word timing
@@ -1211,7 +1259,7 @@ document.addEventListener('change', async e => {
   const dup = e.target.closest?.('input[data-dup]');
   if (dup && dups) { dups.keep.set(+dup.dataset.dup, dup.value); drawDuplicates(); return; }
   const flag = e.target.closest?.('input[data-pref-flag]');
-  if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; if (flag.dataset.prefFlag === 'concert') applyConcert(); if (flag.dataset.prefFlag === 'words' && P.cur && !P.cur.isPv && S.lyrics) loadLyrics(P.cur); return; }
+  if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; if (flag.dataset.prefFlag === 'concert') applyConcert(); if (flag.dataset.prefFlag === 'smooth') applySmooth(); if (flag.dataset.prefFlag === 'words' && P.cur && !P.cur.isPv && S.lyrics) loadLyrics(P.cur); return; }
   const pref = e.target.closest?.('select[data-pref]');
   if (pref) { lsSet('vinyl.' + pref.dataset.pref, pref.value); syncRecord(); return; }
   const el = e.target.closest?.('input[data-setting]'); if (!el) return;
@@ -1231,6 +1279,9 @@ function renderSettings() {
       <div class="set-row"><div><b>Record</b><div class="note">How the record looks in Now Playing.</div></div><div class="seg" role="group" aria-label="Record style"><button class="${record() === 'real' ? 'on' : ''}" data-act="set-pref" data-pref-key="record" data-val="real">Real vinyl</button><button class="${record() === 'ascii' ? 'on' : ''}" data-act="set-pref" data-pref-key="record" data-val="ascii">ASCII</button></div></div>
       <div class="set-row"><div><b>Spin the cover</b><div class="note">With the real vinyl, the album cover on the label turns with the record. Off by default, so the cover stays still.</div></div><label class="switch"><input type="checkbox" data-pref-flag="spincover" aria-label="Spin the cover" ${spinCover() ? 'checked' : ''}><span></span></label></div>
       <div class="set-row"><div><b>Concert mode</b><div class="note">The glow behind every page and Now Playing takes your album’s colors and pulses with the music: bass, mids and highs each move their own part.</div></div><label class="switch"><input type="checkbox" data-pref-flag="concert" aria-label="Concert mode" ${concert() ? 'checked' : ''}><span></span></label></div>
+    </section>
+    <section class="set-card "><header><span class="set-ic">${SET_ICON.view}</span><div><h2>Interface</h2><div class="sub">How the app moves</div></div></header>
+      <div class="set-row"><div><b>Smooth scrolling</b><div class="note">The mouse wheel glides through pages, song lists and lyrics instead of jumping, and the lyrics follow the song smoothly.</div></div><label class="switch"><input type="checkbox" data-pref-flag="smooth" aria-label="Smooth scrolling" ${smoothOn() ? 'checked' : ''}><span></span></label></div>
     </section>
     <section class="set-card "><header><span class="set-ic">${SET_ICON.sound}</span><div><h2>Sound and lyrics</h2><div class="sub">How songs sound and what shows while they play</div></div></header>
       <div class="set-row"><div><b>Volume levelling</b><div class="note">Turns loud songs down so everything plays at a similar volume.</div></div><label class="switch"><input type="checkbox" data-setting="normalize_volume" aria-label="Volume levelling" ${S.settings?.normalize_volume !== false ? 'checked' : ''}><span></span></label></div>
@@ -1273,8 +1324,9 @@ async function refreshAiSync() {
     : !d.installed ? `${about} Optional download, several GB if PyTorch isn't installed yet.${d.reason ? ' ' + d.reason : ''}`
     : d.enabled && d.remaining ? `Timing ${plural(d.remaining, 'song')} in the background.`
     : about;
-  const control = d.installing ? ''
-    : d.installed ? `<label class="switch"><input type="checkbox" data-setting="ai_sync" aria-label="AI lyric sync" ${d.enabled ? 'checked' : ''}><span></span></label>`
+  const working = d.installing || (d.enabled && d.remaining);
+  const control = d.installing ? '<span class="ai-spin" aria-label="Working"></span>'
+    : d.installed ? `${working ? '<span class="ai-spin" aria-label="Working"></span>' : ''}<label class="switch"><input type="checkbox" data-setting="ai_sync" aria-label="AI lyric sync" ${d.enabled ? 'checked' : ''}><span></span></label>`
     : d.reason ? '' : '<button class="pill-btn ghost" data-act="install-aisync">Download</button>';
   row.innerHTML = `<div><b>AI lyric sync</b><div class="note">${esc(note)}</div></div>${control}`;
   const wr = $('#ai-words-row');

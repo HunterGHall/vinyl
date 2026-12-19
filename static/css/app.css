@@ -710,3 +710,16 @@ body.playing
   .pv-note{background:rgba(0,0,0,.06)}
   .platter{box-shadow:0 30px 70px rgba(0,0,0,.28),inset 0 0 0 1px rgba(255,255,255,.06)}
 }
+body[data-smooth=off] .lyr{scroll-behavior:auto}
+/* AI sync in progress: a spinning ring on the star, a breathing lyric list, and a status chip with moving bars */
+.np-sec h4 #ai-btn.busy::before{content:"";position:absolute;inset:1px;border-radius:50%;border:2px solid transparent;border-top-color:currentColor;border-right-color:currentColor;opacity:.75;animation:spin .9s linear infinite}
+.lyr.syncing{animation:lyr-breathe 1.5s ease-in-out infinite alternate}
+@keyframes lyr-breathe{from{opacity:1}to{opacity:.55}}
+.ai-chip{display:flex;align-items:center;gap:9px;align-self:flex-start;margin:2px 0 6px;padding:6px 12px 6px 10px;border-radius:999px;background:var(--surface-2,rgba(128,128,128,.16));font-size:12.5px;font-weight:600;color:var(--dim)}
+.ai-chip .eq{display:inline-flex;align-items:flex-end;gap:2px;height:13px}
+.ai-chip .eq i{width:3px;height:100%;border-radius:2px;background:currentColor;transform-origin:bottom;animation:eq-bar .9s ease-in-out infinite alternate}
+.ai-chip .eq i:nth-child(2){animation-delay:-.3s}.ai-chip .eq i:nth-child(3){animation-delay:-.6s}.ai-chip .eq i:nth-child(4){animation-delay:-.15s}
+@keyframes eq-bar{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
+.ai-spin{width:18px;height:18px;border-radius:50%;border:2px solid rgba(128,128,128,.3);border-top-color:var(--text);animation:spin .8s linear infinite;flex:none}
+.set-row .ai-spin{margin-left:auto;margin-right:-14px}
+@media (prefers-reduced-motion:reduce){.lyr.syncing{animation:none}.ai-chip .eq i{animation-duration:2.4s}}
