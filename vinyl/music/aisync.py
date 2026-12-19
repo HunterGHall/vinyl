@@ -36,6 +36,79 @@ MAX_LINE_SECONDS = 15.0  # no sung line lasts longer; word times that say otherw
 
 TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
 
+# ---------------- quality levels ----------------
+# How advanced the AI is. Bigger models time the words more accurately, take longer and need more video
+# memory (VRAM). "fast" is what the add-on always used. The models themselves are named in aisync_worker.py.
+LEVELS = [
+    {"id": "fast", "label": "Fast", "download": "included", "vram_mb": 4000, "ram_gb": 8,
+     "note": "Quickest. Fine for clearly sung songs."},
+    {"id": "better", "label": "Better", "download": "about 1.3 GB more", "vram_mb": 6000, "ram_gb": 8,
+     "note": "A larger model that hears the words much more reliably. A little slower."},
+    {"id": "best", "label": "Best", "download": "about 1.7 GB more", "vram_mb": 10000, "ram_gb": 16,
+     "note": "Also separates the vocals more carefully, which helps with loud mixes. Several times slower."},
+]
+LEVEL_IDS = [level["id"] for level in LEVELS]
+DEFAULT_LEVEL = "fast"
+
+
+def recommend(vram_mb, ram_gb) -> str:
+    """The most advanced level this computer runs comfortably. Unknown hardware gets the safe one."""
+    best = DEFAULT_LEVEL
+    for level in LEVELS:
+        if vram_mb and vram_mb >= level["vram_mb"] and (not ram_gb or ram_gb >= level["ram_gb"]):
+            best = level["id"]
+    return best
+
+
+_hardware_cache: dict = {}
+
+
+def hardware() -> dict:
+    """The graphics card's name and video memory, and the computer's memory. Empty values when unknown."""
+    if _hardware_cache:
+        return _hardware_cache
+    gpu, vram_mb, ram_gb = "", 0, 0
+    smi = shutil.which("nvidia-smi")
+    if smi:
+        try:
+            out = subprocess.run([smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            name, _, mem = out.strip().splitlines()[0].rpartition(",")
+            gpu, vram_mb = name.strip(), int(float(mem))
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            pass
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
+                            ("free", ctypes.c_ulonglong), ("pt", ctypes.c_ulonglong), ("pf", ctypes.c_ulonglong),
+                            ("vt", ctypes.c_ulonglong), ("vf", ctypes.c_ulonglong), ("ef", ctypes.c_ulonglong)]
+
+            s = Status(length=ctypes.sizeof(Status))
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)):
+                ram_gb = round(s.total / 2**30)
+        except (OSError, AttributeError):
+            pass
+    _hardware_cache.update(gpu=gpu, vram_mb=vram_mb, ram_gb=ram_gb)
+    return _hardware_cache
+
+
+def quality() -> str:
+    level = library.load_settings().get("ai_quality")
+    return level if level in LEVEL_IDS else DEFAULT_LEVEL
+
+
+def _rank(level) -> int:
+    return LEVEL_IDS.index(level) if level in LEVEL_IDS else 0  # songs synced before levels existed were "fast"
+
+
+def downloaded(level: str) -> bool:
+    """The models for this level are on disk. "fast" comes with the add-on itself."""
+    return installed() and (level == DEFAULT_LEVEL or (_home() / "levels" / level).is_file())
+
 
 def _home() -> Path:
     return paths().base / "ai"
@@ -52,9 +125,9 @@ def _worker_script() -> Path:
     return Path(__file__).with_name("aisync_worker.py")
 
 
-def _env(offline: bool) -> dict:
+def _env(offline: bool, level: str = None) -> dict:
     """Models are kept inside the add-on folder, so deleting it removes everything."""
-    env = {**os.environ, "HF_HOME": str(_home() / "models"), "TORCH_HOME": str(_home() / "models"),
+    env = {**os.environ, "VINYL_AI_QUALITY": level or quality(), "HF_HOME": str(_home() / "models"), "TORCH_HOME": str(_home() / "models"),
            "PYTHONIOENCODING": "utf-8", "HF_HUB_DISABLE_SYMLINKS": "1", "HF_HUB_DISABLE_SYMLINKS_WARNING": "1"}
     if offline:
         env["HF_HUB_OFFLINE"] = "1"
@@ -114,6 +187,69 @@ def without_words() -> list:
     return out
 
 
+def below_quality() -> list:
+    """Songs the AI timed at a lower level than the one chosen now."""
+    current, out = _rank(quality()), []
+    for path in library.find_track_paths():
+        entry = _cached(path)
+        ai = entry.get("ai") if entry else None
+        if isinstance(ai, dict) and ai.get("synced") and _rank(ai.get("q")) < current:
+            out.append(path.name)
+    return out
+
+
+def enqueue_retime() -> int:
+    names = below_quality() if enabled() else []
+    for name in names:
+        enqueue(name)
+    return len(names)
+
+
+def set_quality(level: str) -> str:
+    """Chooses the level. Returns "set" at once when its models are on disk, "downloading" when they are
+    fetched first (in the background, then it is chosen), or "busy" when something else is installing."""
+    if level not in LEVEL_IDS:
+        raise ValueError("Unknown quality level")
+    if not installed():
+        raise ValueError("Download AI lyric sync first")
+
+    def choose():
+        with lock():
+            settings = library.load_settings()
+            settings["ai_quality"] = level
+            library.save_settings(settings)
+
+    if downloaded(level):
+        choose()
+        return "set"
+    with _state_lock:
+        if _install["installing"]:
+            return "busy"
+        _install.update(installing=True, step=f"Downloading the {level} models", error=None)
+
+    def work():
+        error = None
+        try:
+            done = subprocess.run([str(_python()), str(_worker_script()), "--setup"], capture_output=True,
+                                  stdin=subprocess.DEVNULL, env=_env(False, level), text=True,
+                                  encoding="utf-8", errors="replace", creationflags=_QUIET)
+            if done.returncode != 0:
+                tail = (done.stderr or done.stdout or "").strip().splitlines()
+                store.warn("AI quality download: " + " | ".join(tail[-8:]))
+                raise RuntimeError(tail[-1] if tail else f"exit code {done.returncode}")
+            (_home() / "levels").mkdir(exist_ok=True)
+            (_home() / "levels" / level).write_text("1", encoding="utf-8")
+            choose()
+        except Exception as e:
+            error = f"Couldn't download the {level} models: {e}"
+            store.warn(error)
+        with _state_lock:
+            _install.update(installing=False, step=None, error=error)
+
+    threading.Thread(target=work, daemon=True).start()
+    return "downloading"
+
+
 def enqueue_words() -> int:
     """Times every such song again, this time with word times. Returns how many were queued."""
     names = without_words() if enabled() else []
@@ -135,8 +271,13 @@ def status() -> dict:
         state = dict(_install)
     with _queue_lock:
         left = len(_queue) + (1 if _current else 0)
-    return {**state, "installed": installed(), "enabled": enabled(), "reason": reason, "remaining": left,
-            "unworded": len(without_words()) if enabled() else 0}
+    hw = hardware()
+    on = installed()
+    return {**state, "installed": on, "enabled": enabled(), "reason": reason, "remaining": left,
+            "unworded": len(without_words()) if enabled() else 0,
+            "quality": quality(), "recommended": recommend(hw["vram_mb"], hw["ram_gb"]), "hardware": hw,
+            "levels": [{**level, "downloaded": downloaded(level["id"])} for level in LEVELS],
+            "retime": len(below_quality()) if enabled() else 0}
 
 
 def _run(args: list) -> None:
@@ -418,7 +559,7 @@ def _save_found(path: Path, synced, source: str) -> None:
         if synced:
             entry["result"] = {"status": "found", "synced": synced, "timing": "exact", "source": source,
                                "plain": "\n".join(line["text"] for line in synced)}
-            entry["ai"] = {"sig": _signature(path, synced), "synced": synced}
+            entry["ai"] = {"sig": _signature(path, synced), "synced": synced, "q": quality()}
         else:
             entry["searched"] = VERSION  # don't offer it again
         store.write_json(lyrics.cache_path(path.name), entry, pretty=True, backup=False)
@@ -442,7 +583,8 @@ def apply(path: Path, result: dict) -> dict:
             return {**result, "ai": "pending" if queued else "kept"}
         # a song being timed again (for word times) still shows its current timing, and says it is busy
         return {**result, "synced": ai["synced"], "offset": 0, "ai": "pending" if queued else "used",
-                "words": any(line.get("w") for line in ai["synced"])}
+                "words": any(line.get("w") for line in ai["synced"]),
+                "better": _rank(ai.get("q")) < _rank(quality())}
     if queued:
         return {**result, "ai": "pending"}
     return {**result, "ai": "failed" if path.name in _failed else "ready"}
@@ -477,7 +619,7 @@ def enqueue(track_id: str) -> bool:
 def _work() -> None:
     """Feeds the worker one song at a time, and closes it (freeing the GPU) when done."""
     global _current, _running
-    worker = None
+    worker = worker_level = None
     try:
         while True:
             with _queue_lock:
@@ -492,9 +634,13 @@ def _work() -> None:
                 continue
 
             def ask(job: dict) -> dict:
-                nonlocal worker
+                nonlocal worker, worker_level
+                if worker is not None and worker_level != quality():  # the level was changed meanwhile
+                    worker.stdin.close()
+                    worker.wait(30)
+                    worker = None
                 if worker is None or worker.poll() is not None:
-                    worker = _start_worker()
+                    worker, worker_level = _start_worker(), quality()
                 worker.stdin.write(json.dumps(job) + "\n")
                 worker.stdin.flush()
                 return json.loads(worker.stdout.readline())  # an empty line means it died
@@ -550,5 +696,5 @@ def _save(path: Path, lines: list, reply: dict, speed: float = 1.0) -> None:
         entry = _cached(path)
         if entry is None or _lines(entry["result"]) != lines:
             return  # the lyrics were reloaded or deleted meanwhile
-        entry["ai"] = {"sig": _signature(path, lines), "synced": synced}
+        entry["ai"] = {"sig": _signature(path, lines), "synced": synced, "q": reply.get("q") or quality()}
         store.write_json(lyrics.cache_path(path.name), entry, pretty=True, backup=False)

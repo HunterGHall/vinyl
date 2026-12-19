@@ -582,6 +582,7 @@ def _default_settings() -> dict:
         "crossfade_seconds": 5,
         "lyrics_enabled": True,
         "ai_sync": False,  # the optional AI lyric timing add-on
+        "ai_quality": "fast",  # how advanced its models are: fast, better or best
     }
 
 

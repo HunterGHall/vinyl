@@ -11,13 +11,23 @@ real lyrics.
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
 
 import numpy as np
 
-REPO = "facebook/wav2vec2-base-960h"  # English, Apache 2.0
+# The quality level (VINYL_AI_QUALITY) picks the models: the one that hears the letters, and the one that
+# separates the singing from the band. Bigger ones are more accurate, slower and need more video memory.
+# The names must match LEVELS in aisync.py.
+MODELS = {
+    "fast": ("facebook/wav2vec2-base-960h", "htdemucs"),  # English, Apache 2.0
+    "better": ("facebook/wav2vec2-large-960h-lv60-self", "htdemucs"),
+    "best": ("facebook/wav2vec2-large-960h-lv60-self", "htdemucs_ft"),
+}
+LEVEL = os.environ.get("VINYL_AI_QUALITY") if os.environ.get("VINYL_AI_QUALITY") in MODELS else "fast"
+REPO, SEPARATOR = MODELS[LEVEL]
 RATE = 16000
 HOP = 320  # audio samples per model frame
 MAX_SECONDS = 15 * 60
@@ -116,7 +126,7 @@ class Models:
             raise RuntimeError("AI sync needs an NVIDIA graphics card that PyTorch can use.")
         self.torch = torch
         self.writer = None
-        self.separator = get_model("htdemucs").eval()
+        self.separator = get_model(SEPARATOR).eval()
         self.aligner = Wav2Vec2ForCTC.from_pretrained(REPO).eval().to("cuda")
         with open(hf_hub_download(REPO, "vocab.json"), encoding="utf-8") as f:
             self.vocab = json.load(f)
@@ -200,7 +210,7 @@ def main() -> None:
                 starts, conf, words = viterbi(lp, job["lines"], models.vocab)
                 seconds = [None if f is None else round(f * HOP / RATE * speed, 2) for f in starts]
                 spoken = [[None if f is None else round(f * HOP / RATE * speed, 2) for f in row] for row in words]
-                reply = {"starts": seconds, "conf": conf, "words": spoken}
+                reply = {"starts": seconds, "conf": conf, "words": spoken, "q": LEVEL}
         except Exception as e:  # one bad song must not stop the rest
             reply = {"error": f"{type(e).__name__}: {e}"}
         out.write(json.dumps(reply) + "\n")

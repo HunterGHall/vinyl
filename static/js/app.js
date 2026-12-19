@@ -743,11 +743,11 @@ function showAiButton(res) {
   showAiSyncing(res.ai);
   const state = res.ai, missing = res.status === 'none';
   b.hidden = !state;
-  const needWords = state === 'used' && res.words === false && wordsOn(); // synced by line only: offer word timing
+  const needWords = state === 'used' && ((res.words === false && wordsOn()) || res.better === true); // synced by line only, or at a lower quality than chosen now: offer it again
   b.disabled = !(['ready', 'failed'].includes(state) || needWords) || res.source === 'ai-estimated';
   const labels = missing
     ? { ready: 'Find lyrics with AI', pending: 'Listening…', nothing: 'AI found no lyrics', failed: 'AI failed. Try again' }
-    : { ready: 'AI sync', pending: 'Syncing…', used: needWords ? 'Add word timing (synced by line)' : res.words ? 'AI synced, word by word' : 'AI synced by line', kept: 'AI kept the original timing', failed: 'AI failed. Try again' };
+    : { ready: 'AI sync', pending: 'Syncing…', used: needWords ? (res.better ? 'Re-sync with the new AI quality' : 'Add word timing (synced by line)') : res.words ? 'AI synced, word by word' : 'AI synced by line', kept: 'AI kept the original timing', failed: 'AI failed. Try again' };
   const found = { 'ai-found': 'Lyrics found by AI', 'ai-estimated': 'Lyrics found, timing estimated' }[res.source];
   b.title = found || labels[state] || '';
   b.setAttribute('aria-label', b.title);
@@ -1283,6 +1283,8 @@ function renderSettings() {
     </section>
     <section class="set-card "><header><span class="set-ic">${SET_ICON.ai}</span><div><h2>AI features</h2><div class="sub">Optional, and they run on your own graphics card</div></div></header>
       <div class="set-row" id="ai-row"><div><b>AI lyric sync</b><div class="note">Checking…</div></div></div>
+      <div class="set-row" id="ai-quality-row" hidden></div>
+      <div class="set-row" id="ai-retime-row" hidden></div>
       <div class="set-row"><div><b>Word-by-word lyrics</b><div class="note">Lights up each word as it is sung. Needs word timing, which AI lyric sync adds the next time you press the star on a song.</div></div><label class="switch"><input type="checkbox" data-pref-flag="words" aria-label="Word-by-word lyrics" ${wordsOn() ? 'checked' : ''}><span></span></label></div>
       <div class="set-row" id="ai-words-row" hidden></div>
       <div class="set-foot">More AI features will show up here.</div>
@@ -1306,6 +1308,7 @@ function renderSettings() {
   api('/api/update/status').then(st => { const el = $('#upd-ver'); if (el) el.textContent = `Vinyl ${st.current}${S.update ? (S.update.available ? ` · ${S.update.latest} is available` : ' · up to date') : ''}`; }).catch(() => { });
 }
 /* The optional AI lyric timing add-on: offered, installing, or switched on and off. */
+let aiLevels = [];
 let aiSyncTimer = 0;
 async function refreshAiSync() {
   clearTimeout(aiSyncTimer);
@@ -1323,6 +1326,21 @@ async function refreshAiSync() {
     : d.installed ? `${working ? '<span class="ai-spin" aria-label="Working"></span>' : ''}<label class="switch"><input type="checkbox" data-setting="ai_sync" aria-label="AI lyric sync" ${d.enabled ? 'checked' : ''}><span></span></label>`
     : d.reason ? '' : '<button class="pill-btn ghost" data-act="install-aisync">Download</button>';
   row.innerHTML = `<div><b>AI lyric sync</b><div class="note">${esc(note)}</div></div>${control}`;
+  aiLevels = d.levels || [];
+  const qr = $('#ai-quality-row');
+  if (qr) {
+    qr.hidden = !d.installed || !aiLevels.length;
+    if (!qr.hidden) {
+      const cur = aiLevels.find(l => l.id === d.quality) || aiLevels[0], rec = aiLevels.find(l => l.id === d.recommended) || aiLevels[0], hw = d.hardware || {};
+      const pc = hw.gpu ? `${hw.gpu}, ${Math.round(hw.vram_mb / 1024)} GB video memory${hw.ram_gb ? `, ${hw.ram_gb} GB RAM` : ''}` : 'graphics card not detected';
+      qr.innerHTML = `<div><b>AI quality</b><div class="note">${esc(cur.note)} Bigger models are more accurate but slower, and need more video memory.</div><div class="note">Your PC: ${esc(pc)}. Recommended: <b>${esc(rec.label)}</b> ★</div></div><div class="seg" role="group" aria-label="AI quality">${aiLevels.map(l => `<button class="${l.id === d.quality ? 'on' : ''}" data-act="ai-quality" data-val="${l.id}" ${d.installing ? 'disabled' : ''} title="${esc(l.id === d.quality ? 'In use' : l.downloaded ? 'Switch to ' + l.label : 'Download ' + l.download + ' to use ' + l.label)}">${esc(l.label)}${l.id === d.recommended ? ' ★' : ''}</button>`).join('')}</div>`;
+    }
+  }
+  const rr = $('#ai-retime-row');
+  if (rr) {
+    rr.hidden = !(d.enabled && d.retime > 0);
+    if (!rr.hidden) rr.innerHTML = `<div><b>Re-time with this quality</b><div class="note">${plural(d.retime, 'song')} ${d.retime === 1 ? 'was' : 'were'} timed at a lower quality. This times ${d.retime === 1 ? 'it' : 'them'} again in the background, one at a time.</div></div><button class="pill-btn ghost" data-act="ai-retime">Re-time ${d.retime === 1 ? 'it' : 'all'}</button>`;
+  }
   const wr = $('#ai-words-row');
   if (wr) {
     wr.hidden = !(d.enabled && d.unworded > 0);
@@ -2612,6 +2630,17 @@ document.addEventListener('click', async e => {
       case 'delete-playlists': wipe('playlists'); return;
       case 'delete-all': wipe('all'); return;
       case 'play-pv': playPv(d.key, actEl); return;
+      case 'ai-quality': {
+        const level = aiLevels.find(l => l.id === actEl.dataset.val); if (!level || actEl.classList.contains('on')) return;
+        if (!level.downloaded && !await modal({ title: `Use ${level.label} quality?`, text: `Vinyl downloads ${level.download} of AI models first, then switches. It runs in the background and you can keep listening. Songs already timed keep their timing until you re-time them.`, ok: 'Download' })) return;
+        try { await api('/api/aisync/quality', { method: 'POST', body: { level: level.id } }); } catch (e) { toast(e.message); }
+        refreshAiSync(); return;
+      }
+      case 'ai-retime': {
+        if (!await modal({ title: 'Re-time your songs?', text: 'Vinyl times the songs the AI synced at a lower quality again, in the background, one at a time. It can take a while for a big library, and you can keep listening.', ok: 'Re-time' })) return;
+        try { const r = await api('/api/aisync/retime', { method: 'POST' }); toast(`Timing ${plural(r.queued, 'song')} again…`); } catch (e) { toast(e.message); }
+        refreshAiSync(); return;
+      }
       case 'add-word-timing': {
         if (!await modal({ title: 'Add word timing?', text: 'Vinyl times each song you synced earlier once more, in the background, so every word can light up as it is sung. It can take a while for a big library, and you can keep listening.', ok: 'Add' })) return;
         try { const r = await api('/api/aisync/words', { method: 'POST' }); toast(`Timing ${plural(r.queued, 'song')}…`); } catch (e) { toast(e.message); }

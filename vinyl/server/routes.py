@@ -603,6 +603,14 @@ def route(req: Request) -> Response:
             if not file or not file.is_file():
                 return not_found()
             return ok({"started": True}) if aisync.enqueue(file.name) else err(400, "AI lyric sync is off")
+        case ("POST", ["api", "aisync", "quality"]):
+            try:
+                result = aisync.set_quality(_str(req.obj().get("level")))
+            except ValueError as e:
+                return err(400, str(e))
+            return json_response(202 if result == "downloading" else 200, {"result": result})
+        case ("POST", ["api", "aisync", "retime"]):
+            return ok({"queued": aisync.enqueue_retime()})
         case ("POST", ["api", "aisync", "words"]):
             return ok({"queued": aisync.enqueue_words()})
         case ("POST", ["api", "aisync", "install"]):

@@ -67,5 +67,24 @@ class MergeTests(unittest.TestCase):
         self.assertNotIn("w", out[1])  # the AI's start for this one was thrown out
 
 
+class QualityTests(unittest.TestCase):
+    def test_recommendation_follows_the_graphics_card(self):
+        self.assertEqual(aisync.recommend(0, 0), "fast")  # unknown hardware gets the safe choice
+        self.assertEqual(aisync.recommend(4096, 16), "fast")
+        self.assertEqual(aisync.recommend(8151, 32), "better")
+        self.assertEqual(aisync.recommend(12288, 32), "best")
+        self.assertEqual(aisync.recommend(24576, 8), "better")  # plenty of VRAM, too little memory for "best"
+
+    def test_levels_are_ordered_and_old_songs_count_as_fast(self):
+        self.assertEqual(aisync.LEVEL_IDS, ["fast", "better", "best"])
+        self.assertEqual(aisync._rank(None), 0)
+        self.assertLess(aisync._rank("fast"), aisync._rank("best"))
+
+    def test_worker_and_app_agree_on_the_levels(self):
+        text = (Path(aisync.__file__).with_name("aisync_worker.py")).read_text(encoding="utf-8")
+        for level in aisync.LEVEL_IDS:
+            self.assertIn(f'"{level}":', text)
+
+
 if __name__ == "__main__":
     unittest.main()
