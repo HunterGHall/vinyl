@@ -51,6 +51,8 @@ def configure(enabled: bool, app_id: str) -> None:
 
 def update(enabled: bool, app_id: str, song) -> None:
     """What is playing: `song` is None, or a dict with title, artist, album, playing, position and duration."""
+    if song:
+        song = {**song, "at": time.time()}  # when `position` was true: the worker wakes later and must not reuse the clock
     with _lock:
         _want["song"] = song
     configure(enabled, app_id)
@@ -162,7 +164,7 @@ def activity_for(song, now: float):
     """The Rich Presence activity for what is playing, or None (nothing playing: the status is cleared)."""
     if not song or not song.get("playing") or not song.get("title"):
         return None
-    start = now - max(0.0, float(song.get("position") or 0))
+    start = float(song.get("at") or now) - max(0.0, float(song.get("position") or 0))
     activity = {"type": 2, "details": _pad(song["title"]), "state": _pad(song.get("artist") or "Unknown artist"),
                 "timestamps": {"start": int(start)}, "instance": False}
     if (song.get("duration") or 0) > 0:

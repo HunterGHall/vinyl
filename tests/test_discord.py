@@ -12,6 +12,12 @@ SONG = {"title": "Take On Me", "artist": "a-ha", "album": "Hunting High & Low", 
 
 
 class ActivityTests(unittest.TestCase):
+    def test_start_time_is_stable_when_rebuilt_later(self):
+        # the worker rebuilds the status every few seconds from the same report; the timer must not move
+        a = discord.activity_for({**SONG, "position": 30, "at": 1000.0}, 1000.0)
+        b = discord.activity_for({**SONG, "position": 30, "at": 1000.0}, 1015.0)
+        self.assertEqual(a["timestamps"], b["timestamps"])
+
     def test_ids(self):
         self.assertTrue(discord.valid_id("1234567890123456789"))
         for bad in ("", "abc", "123", None, "12345678901234 5"):
