@@ -67,7 +67,6 @@ Download **`vinyl-setup.exe`** from the [latest release](https://github.com/Hunt
 
 **Now Playing**
 - A real vinyl record (or, if you prefer, live ASCII) spins while music plays, next to big synced lyrics. The cover on the label can stay still or turn with the record.
-- **Concert mode** (optional): the glow behind every page takes your album's colors and pulses with the music.
 - **Word-by-word lyrics**: with AI lyric sync, each word lights up as it is sung. A small W on the star shows which songs have it.
 - **AI lyric sync** (optional, off until you download it in Settings): once downloaded, a **twin-star** button above the lyrics on Now Playing listens to that song on your graphics card and times the lyrics to your copy of the file, keeping LRCLIB's timing where its own doesn't hold up. For songs with no lyrics (slowed and sped-up edits, say) the same button looks for the real lyrics under the song's other names, using a small speech model to recognise it if the names don't lead anywhere (a further download of about 1 GB, the first time), and fits them to your version (slowed and sped-up songs included). It never writes lyrics itself. It needs an NVIDIA card, Python 3.10+ and ffmpeg, works best on English lyrics, and downloads about 450 MB of tools and models, plus several GB if PyTorch isn't already installed. It all lives in the `ai` folder next to your data; delete that folder to remove it.
 
