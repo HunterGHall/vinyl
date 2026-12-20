@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from .. import library
@@ -102,6 +103,20 @@ def _apply_progress(job: Job, status: str, downloaded: float, total: float, titl
 
 
 def _run_ytdlp(target: str, job: Job | None) -> dict:
+    # A fresh extraction can recover an expired media URL. Retry only the
+    # transfer, before any library writes or playlist updates.
+    try:
+        return _run_ytdlp_once(target, job)
+    except DownloadFailed as exc:
+        if "unable to download video data: HTTP Error 403" not in str(exc):
+            raise
+    if job:
+        job.set(fraction=0.0, percent="Retrying download...")
+    time.sleep(1)
+    return _run_ytdlp_once(target, job)
+
+
+def _run_ytdlp_once(target: str, job: Job | None) -> dict:
     """Runs yt-dlp on `target` (a URL or `ytsearch1:...`), downloading one video as mp3 into the
     library. Returns its info dict."""
     template = paths().library / "%(title)s.%(ext)s"
