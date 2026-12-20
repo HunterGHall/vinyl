@@ -184,67 +184,6 @@ new MutationObserver(muts => {
 }).observe(document.body, { childList: true, subtree: true });
 const likedArt = cls => `<div class="art liked ${cls}">${ICON.heartFill}</div>`;
 
-const colorCache = new Map();
-/* Three colors from a cover (its left, middle and right thirds), for the page glow's three parts. */
-const paletteCache = new Map();
-function coverPalette(url, k = 0.9) {
-  if (!url) return Promise.resolve(null);
-  if (paletteCache.has(url)) return Promise.resolve(paletteCache.get(url));
-  return new Promise(res => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const N = 12, c = document.createElement('canvas'); c.width = c.height = N;
-        const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, N, N);
-        const d = x.getImageData(0, 0, N, N).data, sum = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
-        for (let py = 0; py < N; py++) for (let px = 0; px < N; px++) {
-          const i = (py * N + px) * 4, s = sum[Math.min(2, Math.floor(px / (N / 3)))];
-          const w = 0.15 + (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])) / 255; // favour saturated pixels
-          s[0] += d[i] * w; s[1] += d[i + 1] * w; s[2] += d[i + 2] * w; s[3] += w;
-        }
-        const out = sum.map(([r, g, b, w]) => `rgb(${Math.round(r / w * k)},${Math.round(g / w * k)},${Math.round(b / w * k)})`);
-        paletteCache.set(url, out); res(out);
-      } catch { res(null); }
-    };
-    img.onerror = () => res(null);
-    img.src = url;
-  });
-}
-function coverColor(url, k = 0.62) {
-  if (!url) return Promise.resolve(null);
-  const ck = url + '|' + k;
-  if (colorCache.has(ck)) return Promise.resolve(colorCache.get(ck));
-  return new Promise(res => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const c = document.createElement('canvas'); c.width = c.height = 12;
-        const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, 12, 12);
-        const d = x.getImageData(0, 0, 12, 12).data;
-        let r = 0, g = 0, b = 0, w = 0;
-        for (let i = 0; i < d.length; i += 4) {
-          const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
-          const k = 0.15 + (mx - mn) / 255; // favour saturated pixels
-          r += d[i] * k; g += d[i + 1] * k; b += d[i + 2] * k; w += k;
-        }
-        const f = k / Math.max(0.01, w); // darken so text stays readable
-        const col = `rgb(${Math.round(r * f)},${Math.round(g * f)},${Math.round(b * f)})`;
-        colorCache.set(ck, col); res(col);
-      } catch { res(null); }
-    };
-    img.onerror = () => res(null);
-    img.src = url;
-  });
-}
-async function tint(ids) {
-  for (const id of ids) {
-    const t = trackOf(id);
-    const col = t && await coverColor(t.cover);
-    if (col) { $('#view').style.setProperty('--hue', col); return; }
-  }
-  $('#view').style.setProperty('--hue', '#3a2a22');
-}
-
 /* ---------------------------------------------------- recommendation engine */
 
 const primaryArtist = a => (a || 'Unknown').split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)[0].trim() || 'Unknown';
@@ -424,23 +363,9 @@ const wordsOn = () => lsGet('vinyl.words', true) !== false; // word-by-word lyri
    Bluetooth, so some people need the lyrics to run a bit ahead (+) or behind (-). */
 const lyricOffset = () => (+lsGet('vinyl.lyricOffset', 0) || 0) / 1000;
 const lyricTime = () => audio.currentTime + lyricOffset();
-const concert = () => lsGet('vinyl.concert', false) === true; // Concert mode (off unless asked): the page glow follows the music
-const hype = () => lsGet('vinyl.hype', false) === true; // Hype mode (off unless asked): Concert's glow plus a light show behind Now Playing
-const glowOn = () => concert() || hype();
-const syncHypeSwitch = () => { const s = $('#hype-switch'); if (s) s.checked = hype(); };
-function applyConcert() {
-  document.body.dataset.concert = glowOn() ? 'on' : 'off';
-  $('#hype-btn')?.classList.toggle('on', hype());
-  if (hype()) Hype.start(); else Hype.stop();
-  if (!glowOn()) { Beat.stop(); Beat.colors(null); return; }
-  if (!audio.paused && audio.src) Beat.start(audio);
-  coverPalette(P.cur?.cover).then(p => Beat.colors(p));
-}
 const spinCover = () => lsGet('vinyl.spincover', false) === true; // the cover stays still unless asked to turn
 document.body.dataset.record = record();
 document.body.dataset.spincover = spinCover() ? 'on' : 'off';
-document.body.dataset.concert = glowOn() ? 'on' : 'off';
-document.body.dataset.hype = hype() ? 'on' : 'off';
 
 /* Smooth scrolling: the mouse wheel glides instead of jumping a notch at a time, in the pages, song lists, lyrics and menus. */
 const smoothOn = () => lsGet('vinyl.smooth', true) !== false;
@@ -482,8 +407,6 @@ function loadTrack(id, autoplay, resumeAt = 0) {
   P.cur = t; P.recorded = !!t.isPv;
   (record() === 'real' ? RealVinyl : AsciiVinyl).setCover(t.cover);
   lsSet('vinyl.cover', t.cover || null);
-  coverPalette(t.cover).then(p => { if (glowOn()) Beat.colors(p); }); // Concert mode: the glow takes the cover's colors
-  coverColor(t.cover, 1.05).then(c => { $('#stage').style.setProperty('--tint', c || '#2c2c2f'); if (c) lsSet('vinyl.tint', c); });
   if (t.isPv) { // not in the library yet: download it, then play the real file
     audio.pause(); audio.removeAttribute('src');
     renderBarTrack(); renderNP(); markNow();
@@ -545,11 +468,10 @@ function syncControls() {
   rp.classList.toggle('on', P.repeat !== 'off');
   rp.title = { off: 'Repeat', all: 'Repeat all', one: 'Repeat one' }[P.repeat];
   $('#b-lyrics').classList.toggle('on', S.np && S.lyrics);
-  $('#toggle-np').classList.toggle('on', S.np);
 }
 
-audio.addEventListener('play', () => { try { navigator.mediaSession.playbackState = 'playing'; } catch { /* unsupported */ } document.body.classList.add('playing'); document.body.classList.remove('paused'); if (glowOn()) Beat.start(audio); $('#b-play').innerHTML = ICON.pause; $('#b-play').title = 'Pause'; });
-audio.addEventListener('pause', () => { try { navigator.mediaSession.playbackState = 'paused'; } catch { /* unsupported */ } document.body.classList.remove('playing'); document.body.classList.add('paused'); Beat.stop(); $('#b-play').innerHTML = ICON.play; $('#b-play').title = 'Play'; });
+audio.addEventListener('play', () => { try { navigator.mediaSession.playbackState = 'playing'; } catch { /* unsupported */ } document.body.classList.add('playing'); document.body.classList.remove('paused'); $('#b-play').innerHTML = ICON.pause; $('#b-play').title = 'Pause'; });
+audio.addEventListener('pause', () => { try { navigator.mediaSession.playbackState = 'paused'; } catch { /* unsupported */ } document.body.classList.remove('playing'); document.body.classList.add('paused'); $('#b-play').innerHTML = ICON.play; $('#b-play').title = 'Play'; });
 audio.addEventListener('ended', () => next(true));
 audio.addEventListener('error', () => { if (P.cur) { toast(`Couldn't play ${P.cur.title}`); setTimeout(() => next(true), 600); } });
 let seeking = false;
@@ -583,14 +505,12 @@ $('#b-queue').onclick = () => go(route.name === 'queue' ? '#/home' : '#/queue');
 $('#b-lyrics').onclick = () => { if (!S.np) { S.np = true; S.lyrics = true; } else S.lyrics = !S.lyrics; applyNPState(); };
 $('#bar-track').addEventListener('click', e => { if (e.target.closest('.disc')) { S.np = !S.np; applyNPState(); } });
 $('#nav-np').onclick = () => { S.np = !S.np; applyNPState(); };
-$('#close-stage').onclick =() => { S.np = false; applyNPState(); };
-$('#toggle-np').onclick = () => { S.np = !S.np; applyNPState(); };
 function applyNPState() {
   document.body.classList.toggle('stage-open', S.np);
   document.body.classList.toggle('lyrics-off', !S.lyrics);
   $('#nav-np')?.classList.toggle('on', S.np);
   lsSet('vinyl.np', S.np); lsSet('vinyl.lyrics', S.lyrics); syncControls();
-  syncRecord(); if (S.np) { renderNP(); Hype.wake(); }
+  syncRecord(); if (S.np) renderNP();
 }
 
 /* The phone remote: a QR code opens a page on the phone (same Wi-Fi) that controls this player and can play the sound
@@ -603,7 +523,7 @@ function applyRemote(s) {
   remote.on = !!s.enabled; remote.phones = s.phones || 0;
   $('#b-phone')?.classList.toggle('on', remote.on);
   const out = remote.on && !!s.output;
-  if (out !== remote.output) { remote.output = out; const hooked = Beat.silence(out); audio.muted = out && !hooked; if (out) toast('Playing on your phone'); }
+  if (out !== remote.output) { remote.output = out; audio.muted = out; if (out) toast('Playing on your phone'); }
   if (remote.on && !remote.loop) remoteLoop();
 }
 function pushRemote() {
@@ -781,7 +701,7 @@ function renderNP() {
   if (!t) { el.innerHTML = `<div class="np-head">Now playing</div><p class="note">Play something and the record spins up here, with its lyrics.</p>`; return; }
   el.innerHTML = `
     <div class="np-head">${esc(P.label || 'Now playing')}</div>
-    <div class="np-title"><div><div class="tt">${esc(t.title)}</div><div class="np-artist">${t.isPv ? esc(t.artist) + (t.item?.album ? ' · ' + esc(t.item.album) : '') : artistLink(t) + (t.album ? ` · <a href="${albumHref(t)}">${esc(t.album)}</a>` : '')}</div></div>${heartBtn(t.id)}</div>
+    <div class="np-title"><div class="tt">${esc(t.title)}</div><div class="np-artist">${t.isPv ? esc(t.artist) + (t.item?.album ? ' · ' + esc(t.item.album) : '') : artistLink(t) + (t.album ? ` · <a href="${albumHref(t)}">${esc(t.album)}</a>` : '')}</div></div>
     ${t.isPv ? `<div class="pv-note">Downloading this song to your library. It starts playing as soon as it is ready.</div>` : ''}
     ${t.isPv || !S.lyrics ? '' : `<div class="np-sec grow"><h4>Lyrics <button class="lyr-btn" id="ai-btn" data-act="ai-sync" hidden>${ICON.aiStars}</button><button class="lyr-btn" data-act="refresh-lyrics" title="Reload lyrics" aria-label="Reload lyrics">${ICON.reload}</button></h4><div id="lyr" class="lyr plain"><p class="note">Loading lyrics…</p></div><button class="lyr-jump" id="lyr-jump" data-act="lyr-jump" hidden></button></div>`}`;
   if (!t.isPv && S.lyrics) loadLyrics(t);
@@ -1106,7 +1026,7 @@ function rowHTML(id, i, key, { album = true, removeFrom = null, n = i + 1, queue
         : `<button class="more" data-act="more" data-id="${esc(id)}" ${removeFrom ? `data-from="${esc(removeFrom)}"` : ''} aria-label="More options for ${esc(t.title)}">${ICON.more}</button>`}
     </div>`;
 }
-const webRowHTML = (i, n, key, idx) => `<div class="row web-row ${P.cur?.id === 'pv:' + i.id ? 'now' : ''}" data-id="pv:${esc(i.id)}" data-web="${esc(i.id)}" data-list="${key}" data-i="${idx}">
+const webRowHTML = (i, n, key, idx = {}) => `<div class="row web-row ${P.cur?.id === 'pv:' + i.id ? 'now' : ''}" data-id="pv:${esc(i.id)}" data-web="${esc(i.id)}" data-list="${key}" data-i="${idx}">
       <div class="num"><span class="n">${n}</span><span class="eq"><i></i><i></i><i></i></span><svg class="p" viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg><svg class="pa" viewBox="0 0 24 24"><path d="M6 4.5h4v15H6zM14 4.5h4v15h-4z"/></svg></div>
       <div class="title"><div class="art" style="background-image:url('${esc(i.thumbnail)}')"></div><div class="txt"><div class="tt">${esc(i.title)}</div><div class="ta"><span class="newtag">NEW</span>${esc(i.artist)}${i.because ? ' · like ' + esc(i.because) : ''}</div></div></div>
       <div class="alb">${esc(i.album || 'New to your library')}</div><div></div><div class="dur">${fmt(i.duration)}</div>
@@ -1144,7 +1064,7 @@ const artistCard = k => {
   return card({ kind: 'artist', key: k, art: artHTML(ts[0]), title: T.names.get(k) || k, sub: 'Artist', round: true, playKey: 'artist:' + k, href: `#/artist/${enc(T.names.get(k) || k)}` });
 };
 const playlistCard = pl => card({ kind: 'playlist', key: pl.id, art: playlistArt(pl), title: pl.name, sub: `${plural((pl.track_ids || []).length, 'song')}`, playKey: 'playlist:' + pl.id, href: `#/playlist/${pl.id}` });
-const mixCard = m => card({ kind: 'mix', key: String(m.n), art: mosaicHTML(m.ids), title: m.name, sub: m.artists.join(', ') + ' and more' + (mixNews(m).length ? ` · ${mixNews(m).length} new` : ''), playKey: 'mix:' + m.n, href: `#/mix/${m.n}` });
+const mixCard = m => card({ kind: 'mix', key: String(m.n), art: artHTML(trackOf(m.ids[0])), title: m.name, sub: m.artists.join(', ') + ' and more' + (mixNews(m).length ? ` · ${mixNews(m).length} new` : ''), playKey: 'mix:' + m.n, href: `#/mix/${m.n}` });
 function playlistArt(pl, cls = '') {
   if (pl.cover) return `<div class="art ${cls}" style="background-image:url('${esc(pl.cover)}')"></div>`;
   return mosaicHTML(pl.track_ids || [], cls);
@@ -1154,30 +1074,22 @@ let shelfN = 0;
 function shelf(title, sub, cards, id, cls = '') {
   if (!cards.length) return '';
   shelfN++;
-  return `<section class="shelf ${cls}"><div class="shelf-head"><div><h2><i>${String(shelfN).padStart(2, '0')}</i>${esc(title)}</h2>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>${cls.includes('scroll')
-    ? `<div class="arrows"><button data-act="scroll-shelf" data-dir="-1" aria-label="Scroll left">&#8249;</button><button data-act="scroll-shelf" data-dir="1" aria-label="Scroll right">&#8250;</button></div>`
+  return `<section class="shelf ${cls}"><div class="shelf-head"><div><h2><i>${String(shelfN).padStart(2, '0')}</i>${esc(title)}</h2>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>${cls === 'picks' ? '' : cls.includes('scroll')
+    ? `<div class="arrows"><button data-act="scroll-shelf" data-dir="-1" aria-label="Scroll left"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 4 6 8l4 4"/></svg></button><button data-act="scroll-shelf" data-dir="1" aria-label="Scroll right"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg></button></div>`
     : `<button data-act="toggle-shelf" aria-expanded="false">Show all</button>`}</div><div class="grid" ${id ? `id="${id}"` : ''}>${cards.join('')}</div></section>`;
 }
 
 
-function qtile(inner, playKey, href) {
-  return `<div class="qtile" data-href="${esc(href)}" tabindex="0" role="link">${inner}<button class="go" data-act="play-card" data-play="${esc(playKey)}" aria-label="Play">${ICON.play}</button></div>`;
-}
-
 function renderHome() {
   const view = $('#view');
   if (S.tracks.length < 5) { renderStart(); return; }
-  const sh = shelves(), T = taste();
-  const tiles = [qtile(`${likedArt('')}<div class="t">Liked Songs</div>`, 'liked', '#/liked')];
-  for (const m of sh.mixes) tiles.push(qtile(`${mosaicHTML(m.ids)}<div class="t">${esc(m.name)}</div>`, 'mix:' + m.n, `#/mix/${m.n}`));
-  for (const pl of S.playlists.slice(0, 8 - tiles.length)) tiles.push(qtile(`${playlistArt(pl)}<div class="t">${esc(pl.name)}</div>`, 'playlist:' + pl.id, `#/playlist/${pl.id}`));
-  for (const k of sh.topArtists.slice(0, 8 - tiles.length)) { const ts = T.byArtist.get(k) || []; tiles.push(qtile(`${artHTML(ts[0])}<div class="t">${esc(T.names.get(k))}</div>`, 'artist:' + k, `#/artist/${enc(T.names.get(k))}`)); }
-  const hasTaste = S.history.length > 0 || S.likes.size > 0 || S.tracks.some(t => t.plays);
-  const again = sh.recent.length ? shelf('Pick up where you left off', '', sh.recent.slice(0, 6).map(trackCard)) : shelf('Recently added', '', sh.added.slice(0, 6).map(trackCard));
+  const sh = shelves();
+  const recent = sh.recent.length ? sh.recent : sh.added;
+  const again = shelf(sh.recent.length ? 'Recently Played' : 'Recently Added', '', recent.map(trackCard), '', 'scroll');
   view.innerHTML = `<h1 class="big">Home</h1>
     ${shelf('Made for You', '', sh.mixes.map(mixCard), '', 'picks')}
+    ${again}
     <div id="web-recs"></div>`;
-  tint(P.cur ? [P.cur.id] : sh.recent.slice(0, 1));
   ensureMixNews();
   loadWebRecs();
 }
@@ -1370,7 +1282,6 @@ function renderLiked() {
   const ids = sourceIds('liked');
   $('#view').innerHTML = `${heroHTML({ kind: 'Playlist', title: 'Liked Songs', art: likedArt(''), meta: `<b>${plural(ids.length, 'song')}</b>${ids.length ? ` · ${fmtLong(totalDur(ids))}` : ''}` })}
     ${ids.length ? actionsHTML('liked') + trackRows(ids) : `<div class="empty"><b>Songs you like will appear here</b>Tap the heart on any song to save it.</div>`}`;
-  $('#view').style.setProperty('--hue', '#7a3418');
 }
 /* ---- app updates (the server asks GitHub for the latest release) ---- */
 /* ---- release notes: a small, safe markdown renderer (everything is escaped first, then formatted) ---- */
@@ -1498,7 +1409,6 @@ const dupCount = () => dups.groups.reduce((n, g) => n + g.files.length - 1, 0);
 async function renderDuplicates() {
   const view = $('#view');
   view.innerHTML = `<a class="back-link" href="#/settings">← Settings</a><h1 class="big">Duplicates</h1><div class="note" style="margin-top:6px">Looking for duplicate songs…</div>`;
-  view.style.setProperty('--hue', '#2d2a3a');
   let d;
   try { d = await api('/api/duplicates'); }
   catch (e) { if (route.name === 'duplicates') view.innerHTML = `<a class="back-link" href="#/settings">← Settings</a><h1 class="big">Duplicates</h1><div class="note" style="margin-top:6px">${esc(e.message)} <button class="chip" data-act="find-dups">Retry</button></div>`; return; }
@@ -1542,7 +1452,7 @@ document.addEventListener('change', async e => {
   const dup = e.target.closest?.('input[data-dup]');
   if (dup && dups) { dups.keep.set(+dup.dataset.dup, dup.value); drawDuplicates(); return; }
   const flag = e.target.closest?.('input[data-pref-flag]');
-  if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; if (flag.dataset.prefFlag === 'concert' || flag.dataset.prefFlag === 'hype') applyConcert(); if (flag.dataset.prefFlag === 'smooth') applySmooth(); if (flag.dataset.prefFlag === 'words' && P.cur && !P.cur.isPv && S.lyrics) loadLyrics(P.cur); return; }
+  if (flag) { lsSet('vinyl.' + flag.dataset.prefFlag, flag.checked); document.body.dataset.spincover = spinCover() ? 'on' : 'off'; if (flag.dataset.prefFlag === 'smooth') applySmooth(); if (flag.dataset.prefFlag === 'words' && P.cur && !P.cur.isPv && S.lyrics) loadLyrics(P.cur); return; }
   const pref = e.target.closest?.('select[data-pref]');
   if (pref) { lsSet('vinyl.' + pref.dataset.pref, pref.value); syncRecord(); return; }
   const did = e.target.closest?.('input[data-discord-id]');
@@ -1562,57 +1472,67 @@ document.addEventListener('change', async e => {
   if (key === 'ai_sync') { lyricCache.clear(); if (S.lyrics && P.cur && !P.cur.isPv) loadLyrics(P.cur); refreshAiSync(); }
 });
 
+let settingsGroup = 'General';
+function selectSettingsGroup(group) {
+  settingsGroup = group;
+  $$('.set-grid [data-group]').forEach(panel => { panel.hidden = panel.dataset.group !== group; });
+  $$('.set-nav button').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.val === group)));
+}
+
 function renderSettings() {
   $('#view').innerHTML = `<h1 class="big">Settings</h1>
-    <div class="statline"><b>${S.tracks.length}</b> songs · <b>${S.playlists.length}</b> playlists · <b>${S.likes.size}</b> liked</div>
     <div class="set-grid">
-    <section class="set-card "><header><span class="set-ic">${SET_ICON.np}</span><div><h2>Now Playing</h2><div class="sub">The record, the cover and the glow</div></div></header>
-      <div class="set-row"><div><b>Record</b><div class="note">How the record looks in Now Playing.</div></div><div class="seg" role="group" aria-label="Record style"><button class="${record() === 'real' ? 'on' : ''}" data-act="set-pref" data-pref-key="record" data-val="real">Real vinyl</button><button class="${record() === 'ascii' ? 'on' : ''}" data-act="set-pref" data-pref-key="record" data-val="ascii">ASCII</button></div></div>
-      <div class="set-row"><div><b>Spin the cover</b><div class="note">With the real vinyl, the album cover on the label turns with the record. Off by default, so the cover stays still.</div></div><label class="switch"><input type="checkbox" data-pref-flag="spincover" aria-label="Spin the cover" ${spinCover() ? 'checked' : ''}><span></span></label></div>
-      <div class="set-row"><div><b>Concert mode</b><div class="note">The glow behind every page and Now Playing takes your album’s colors and pulses with the music: bass, mids and highs each move their own part.</div></div><label class="switch"><input type="checkbox" data-pref-flag="concert" aria-label="Concert mode" ${concert() ? 'checked' : ''}><span></span></label></div>
-      <div class="set-row"><div><b>Hype mode</b><div class="note">A light show behind Now Playing: a ring of bars around the record that follows the music, rings and sparks on every bass hit, lyrics that pulse with the beat, and a flash when the music drops. It uses Concert mode's glow. Flashes are gentle, but turn it off if flashing lights bother you.</div></div><label class="switch"><input type="checkbox" data-pref-flag="hype" id="hype-switch" aria-label="Hype mode" ${hype() ? 'checked' : ''}><span></span></label></div>
+      <div class="set-nav" role="group" aria-label="Settings categories">
+        ${['General', 'Lyrics', 'Library', 'Discord'].map(group => `<button data-act="settings-group" data-val="${group}">${group}</button>`).join('')}
+      </div>
+    <div data-group="General">
+    <section class="set-card"><header><span class="set-ic">${SET_ICON.view}</span><h2>Appearance</h2></header>
+      <div class="set-row"><div><b>Record style</b></div><div class="seg" role="group" aria-label="Record style"><button class="${record() === 'real' ? 'on' : ''}" data-act="set-pref" data-pref-key="record" data-val="real">Real vinyl</button><button class="${record() === 'ascii' ? 'on' : ''}" data-act="set-pref" data-pref-key="record" data-val="ascii">ASCII</button></div></div>
+      <div class="set-row"><div><b>Spin the cover</b><div class="note">Rotate the artwork with the record in Real vinyl mode.</div></div><label class="switch"><input type="checkbox" data-pref-flag="spincover" aria-label="Spin the cover" ${spinCover() ? 'checked' : ''}><span></span></label></div>
+      <div class="set-row"><div><b>Smooth scrolling</b><div class="note">Scroll smoothly through pages, songs and lyrics.</div></div><label class="switch"><input type="checkbox" data-pref-flag="smooth" aria-label="Smooth scrolling" ${smoothOn() ? 'checked' : ''}><span></span></label></div>
     </section>
-    <section class="set-card "><header><span class="set-ic">${SET_ICON.view}</span><div><h2>Interface</h2><div class="sub">How the app moves</div></div></header>
-      <div class="set-row"><div><b>Smooth scrolling</b><div class="note">The mouse wheel glides through pages, song lists and lyrics instead of jumping, and the lyrics follow the song smoothly.</div></div><label class="switch"><input type="checkbox" data-pref-flag="smooth" aria-label="Smooth scrolling" ${smoothOn() ? 'checked' : ''}><span></span></label></div>
-    </section>
-    <section class="set-card "><header><span class="set-ic">${SET_ICON.sound}</span><div><h2>Sound and lyrics</h2><div class="sub">How songs sound and what shows while they play</div></div></header>
+    <section class="set-card"><header><span class="set-ic">${SET_ICON.sound}</span><h2>Playback</h2></header>
       <div class="set-row"><div><b>Volume levelling</b><div class="note">Turns loud songs down so everything plays at a similar volume.</div></div><label class="switch"><input type="checkbox" data-setting="normalize_volume" aria-label="Volume levelling" ${S.settings?.normalize_volume !== false ? 'checked' : ''}><span></span></label></div>
-      <div class="set-row"><div><b>Lyrics timing</b><div class="note">If the words come a little early or late (Bluetooth speakers often play behind), nudge them here. + shows the lyrics sooner.</div></div><div class="stepper"><button class="chip" data-act="lyr-offset" data-val="-50" aria-label="Show lyrics later">−</button><button class="chip" id="lyr-offset-val" data-act="lyr-offset" data-val="0" title="Reset">${(+lsGet('vinyl.lyricOffset', 0) || 0) > 0 ? '+' : ''}${+lsGet('vinyl.lyricOffset', 0) || 0} ms</button><button class="chip" data-act="lyr-offset" data-val="50" aria-label="Show lyrics sooner">+</button></div></div>
+    </section>
+    <section class="set-card"><header><span class="set-ic">${SET_ICON.update}</span><h2>Updates</h2></header>
+      <div class="set-row"><div><b>Version</b><div class="note" id="upd-ver">Checking…</div></div><button class="pill-btn ghost" data-act="check-update">Check for updates</button></div>
+    </section>
+    </div>
+    <div data-group="Lyrics">
+    <section class="set-card"><header><span class="set-ic">${SET_ICON.np}</span><h2>Lyrics</h2></header>
       <div class="set-row"><div><b>Lyrics</b><div class="note">Look up lyrics for your songs and show them in Now Playing.</div></div><label class="switch"><input type="checkbox" data-setting="lyrics_enabled" aria-label="Lyrics" ${S.settings?.lyrics_enabled !== false ? 'checked' : ''}><span></span></label></div>
+      <div class="set-row"><div><b>Lyrics timing</b><div class="note">Use + to show lyrics sooner or ? to show them later. Select the time to reset.</div></div><div class="stepper"><button class="chip" data-act="lyr-offset" data-val="-50" aria-label="Show lyrics later">−</button><button class="chip" id="lyr-offset-val" data-act="lyr-offset" data-val="0" title="Reset">${(+lsGet('vinyl.lyricOffset', 0) || 0) > 0 ? '+' : ''}${+lsGet('vinyl.lyricOffset', 0) || 0} ms</button><button class="chip" data-act="lyr-offset" data-val="50" aria-label="Show lyrics sooner">+</button></div></div>
+      <div class="set-row"><div><b>Word-by-word lyrics</b><div class="note">Lights up each word as it is sung. Songs without AI word timing are lit evenly across each line.</div></div><label class="switch"><input type="checkbox" data-pref-flag="words" aria-label="Word-by-word lyrics" ${wordsOn() ? 'checked' : ''}><span></span></label></div>
     </section>
-    <section class="set-card "><header><span class="set-ic">${SET_ICON.discord}</span><div><h2>Discord</h2><div class="sub">Show what you're listening to</div></div></header>
-      <div class="set-row"><div><b>Discord status</b><div class="note">Shows "Listening to" with the song, artist, album cover and a progress bar on your Discord profile. Anyone who can see your profile can see it. Needs the Discord app running on this computer.</div></div><label class="switch"><input type="checkbox" data-setting="discord_presence" aria-label="Discord status" ${S.settings?.discord_presence ? 'checked' : ''}><span></span></label></div>
-      <div class="set-row"><div><b>Application ID</b><div class="note">Discord needs a free "application" to name the status. At discord.com/developers/applications choose New Application, name it Vinyl (that name appears in the status), then copy its Application ID here.</div><input class="field" id="discord-id" data-discord-id inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="e.g. 1234567890123456789" value="${esc(S.settings?.discord_app_id || '')}"></div></div>
-      <div class="set-row" id="discord-row"><div><b>Status</b><div class="note" id="discord-note">Checking…</div></div></div>
-    </section>
-    <section class="set-card wide ai"><header><span class="set-ic">${SET_ICON.ai}</span><div><h2>AI features</h2><div class="sub">Optional, and they run on your own graphics card</div></div></header>
-      <div class="set-two">
-        <div class="set-col">
+    <section class="set-card ai"><header><span class="set-ic">${SET_ICON.ai}</span><h2>On-device AI sync</h2></header>
       <div class="set-row" id="ai-row"><div><b>AI lyric sync</b><div class="note">Checking…</div></div></div>
       <div class="set-row" id="ai-quality-row" hidden></div>
       <div class="set-row" id="ai-retime-row" hidden></div>
-        </div>
-        <div class="set-col">
-      <div class="set-row"><div><b>Word-by-word lyrics</b><div class="note">Lights up each word as it is sung. Songs without AI word timing are lit evenly across each line.</div></div><label class="switch"><input type="checkbox" data-pref-flag="words" aria-label="Word-by-word lyrics" ${wordsOn() ? 'checked' : ''}><span></span></label></div>
       <div class="set-row" id="ai-words-row" hidden></div>
-        </div>
-      </div>
     </section>
-    <section class="set-card "><header><span class="set-ic">${SET_ICON.folder}</span><div><h2>Your library</h2><div class="sub">Where your files live, and keeping them tidy</div></div></header>
+    </div>
+    <div data-group="Library">
+    <div class="statline"><b>${S.tracks.length}</b> songs · <b>${S.playlists.length}</b> playlists · <b>${S.likes.size}</b> liked</div>
+    <section class="set-card"><header><span class="set-ic">${SET_ICON.folder}</span><h2>Your library</h2></header>
       <div class="set-row"><div><b>Folders</b><div class="note">Your songs, and Vinyl's settings, playlists and history files.</div></div><div class="set-btns"><button class="pill-btn ghost" data-act="open-folder" data-which="library">Songs folder</button><button class="pill-btn ghost" data-act="open-folder" data-which="data">Data folder</button></div></div>
       <div class="set-row"><div><b>Find duplicate songs</b><div class="note">Finds copies of the same song and lets you remove the extras. Nothing is deleted until you confirm.</div></div><button class="pill-btn ghost" data-act="find-dups">Find</button></div>
       <div class="set-row"><div><b>Refresh data files</b><div class="note">Rewrites the saved JSON files (settings, playlists, lyrics and more) in the readable, indented format. Nothing is deleted.</div></div><button class="pill-btn ghost" data-act="refresh-json">Refresh</button></div>
     </section>
-    <section class="set-card "><header><span class="set-ic">${SET_ICON.update}</span><div><h2>Updates</h2><div class="sub">Vinyl checks for a new version each time it starts</div></div></header>
-      <div class="set-row"><div><b>Version</b><div class="note" id="upd-ver">Checking…</div></div><button class="pill-btn ghost" data-act="check-update">Check for updates</button></div>
-    </section>
-    <section class="set-card danger wide"><header><span class="set-ic">${SET_ICON.warn}</span><div><h2>Reset and delete</h2><div class="sub">These ask you to confirm first</div></div></header>
+    <section class="set-card danger"><header><span class="set-ic">${SET_ICON.warn}</span><h2>Reset and delete</h2></header>
       <div class="set-row"><div><b>Reset recommendations</b><div class="note">Clears liked songs, listening history and play counts. Your songs and playlists stay.</div></div><button class="pill-btn ghost" data-act="reset-recs">Reset</button></div>
       <div class="set-row"><div><b>Delete all playlists</b><div class="note">Removes every playlist. Songs stay in the library.</div></div><button class="pill-btn ghost" data-act="delete-playlists">Delete</button></div>
       <div class="set-row"><div><b>Delete everything</b><div class="note">Deletes every song file, playlist, like and the listening history. This cannot be undone.</div></div><button class="pill-btn danger" data-act="delete-all">Delete everything</button></div>
     </section>
+    </div>
+    <div data-group="Discord">
+    <section class="set-card"><header><span class="set-ic">${SET_ICON.discord}</span><h2>Discord status</h2></header>
+      <div class="set-row"><div><b>Share listening activity</b><div class="note">Shows "Listening to" with the song, artist, album cover and a progress bar on your Discord profile. Anyone who can see your profile can see it. Needs the Discord app running on this computer.</div></div><label class="switch"><input type="checkbox" data-setting="discord_presence" aria-label="Discord status" ${S.settings?.discord_presence ? 'checked' : ''}><span></span></label></div>
+      <div class="set-row"><div><b>Application ID</b><div class="note">Discord needs a free "application" to name the status. At discord.com/developers/applications choose New Application, name it Vinyl (that name appears in the status), then copy its Application ID here.</div><input class="field" id="discord-id" data-discord-id inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="e.g. 1234567890123456789" value="${esc(S.settings?.discord_app_id || '')}"></div></div>
+      <div class="set-row" id="discord-row"><div><b>Status</b><div class="note" id="discord-note">Checking…</div></div></div>
+    </section>
+    </div>
     </div>`;
-  $('#view').style.setProperty('--hue', '#1a120d');
+  selectSettingsGroup(settingsGroup);
   refreshAiSync(); refreshDiscord();
   api('/api/update/status').then(st => { const el = $('#upd-ver'); if (el) el.textContent = `Vinyl ${st.current}${S.update ? (S.update.available ? ` · ${S.update.latest} is available` : ' · up to date') : ''}`; }).catch(() => { });
 }
@@ -1685,7 +1605,6 @@ function renderPlaylists() {
   $('#view').innerHTML = `<h1 class="big">Playlists</h1>
     <div class="actions" style="margin-top:18px"><button class="pill-btn" data-act="new-playlist">New playlist</button><button class="pill-btn ghost" data-act="artist-playlists">From artists</button></div>
     ${S.playlists.length ? `<div class="grid open">${S.playlists.map(playlistCard).join('')}</div>` : '<div class="empty"><b>No playlists yet</b>Create one, then add songs from the ••• menu on any song.</div>'}`;
-  $('#view').style.setProperty('--hue', '#1a120d');
 }
 
 function renderPlaylist(id) {
@@ -1706,7 +1625,6 @@ function renderPlaylist(id) {
   const created = pl.created ? ` · Created ${new Date(pl.created * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}` : '';
   $('#view').innerHTML = `${heroHTML({ kind: 'Playlist', title: pl.name, art: cover, note: pl.description ? `<button class="hero-desc" type="button" data-act="pl-describe" data-id="${esc(id)}" title="Edit description">${esc(pl.description)}</button>` : '', meta: `<b>${plural(ids.length, 'song')}</b>${ids.length ? ` · ${fmtLong(totalDur(ids))}` : ''}${created}` })}
     ${ids.length ? actionsHTML('playlist:' + id, { menu }) + chips + trackRows(ids, custom ? { removeFrom: id, sort: 'playlist:' + id } : { removeFrom: id }) : `<div class="actions">${menu}</div><div class="empty"><b>This playlist is empty</b>Add songs from any song's ••• menu, or pick from the recommendations below.</div>`}`;
-  tint(ids);
 }
 function recRows(ids, pid) {
   return ids.map(id => { const t = trackOf(id); return `<div class="wrow">${artHTML(t)}<div style="min-width:0"><div class="tt">${esc(t.title)}</div><div class="ta">${esc(t.artist)}</div></div><button class="add-btn" data-act="add-to-pl" data-pid="${esc(pid)}" data-id="${esc(id)}">Add</button></div>`; }).join('');
@@ -1721,7 +1639,6 @@ function renderMix(n) {
   $('#view').innerHTML = `<div class="kicker">Made for you</div>${heroHTML({ kind: '', title: m.name, art: mosaicHTML(m.ids), meta: `<b>${esc(m.artists.join(', '))}</b> and more · ${plural(m.ids.length, 'song')}${news.length ? ` · <b>${news.length} new</b>` : ''}` })}${actionsHTML('mix:' + n, { menu: addAll })}
     <div class="tl">${tlHead(true)}${rows}</div>
     ${news.length ? '<div class="note" style="margin-top:14px">NEW songs come from artists related to this mix and play as 30 second previews. Playing the mix also adds the first five to your library in the background.</div>' : '<div class="note" style="margin-top:14px">Finding new songs from related artists…</div>'}`;
-  tint(m.ids);
   ensureMixNews();
 }
 
@@ -1741,7 +1658,6 @@ function renderAlbums() {
   $('#view').innerHTML = `<h1 class="big">Albums</h1>
     <div class="statline">${list.length ? `<b>${list.length}</b> albums` : 'No album names yet'}${unnamed ? ` · looking up names for ${plural(unnamed, 'song')} in the background` : ''}</div>
     ${list.length ? `<div class="grid open" style="margin-top:22px">${list.map(albumCard).join('')}</div>` : '<div class="empty"><b>Albums will appear here</b>Vinyl looks up album names for your songs in the background. Check back in a minute.</div>'}`;
-  $('#view').style.setProperty('--hue', '#3a2418');
 }
 
 function renderAlbum(key) {
@@ -1750,7 +1666,6 @@ function renderAlbum(key) {
   const ids = sourceIds('album:' + key);
   $('#view').innerHTML = `${heroHTML({ kind: 'Album', title: a.name, art: albumArt(a), meta: `<a href="#/artist/${enc(a.artist)}"><b>${esc(a.artist)}</b></a> · ${plural(ids.length, 'song')} · ${fmtLong(totalDur(ids))}` })}
     ${actionsHTML('album:' + key)}${trackRows(ids, { album: false })}<div id="album-more"></div>`;
-  tint(ids);
   loadAlbumMore(a);
 }
 /* The rest of the album from the web catalog: shown as 30 second previews, and only downloaded if you ask. */
@@ -1773,13 +1688,28 @@ function renderArtist(name) {
   const k = name.toLowerCase(), T = taste(), ids = sourceIds('artist:' + k);
   if (!ids.length) { $('#view').innerHTML = `<div class="empty"><b>No songs by ${esc(name)}</b></div>`; return; }
   const plays = ids.reduce((s, id) => s + (trackOf(id).plays || 0), 0);
-  const rel = relatedArtists(k, 8).filter(x => T.byArtist.has(x));
-  const fill = rel.length ? rel : T.top.filter(x => x !== k).slice(0, 6);
   $('#view').innerHTML = `${heroHTML({ kind: 'Artist', title: T.names.get(k) || name, art: artHTML(trackOf(ids[0])), round: true, meta: `<b>${plural(ids.length, 'song')}</b>${plays ? ` · ${plural(plays, 'play')}` : ''}` })}
     ${actionsHTML('artist:' + k)}
-    <div class="sect-title" style="margin-top:6px">Popular</div>${trackRows(ids, { album: true })}`;
-  tint(ids);
-  loadArtistProfile(T.names.get(k) || name);
+    ${artistSections(ids)}`;
+  loadArtistProfile(T.names.get(k) || name, ids, $('#artist-popular'));
+}
+
+function artistSections(ids) {
+  const library = ids.length ? `<h2 class="sect-title" style="margin-top:6px">In Library</h2>${trackRows(ids)}` : '';
+  return `${library}<h2 class="sect-title">Popular</h2><div id="artist-popular"><div class="note">Loading popular songs…</div></div>`;
+}
+
+function missingArtistSongs(items, ids) {
+  // Check current library data too, since catalog results can predate a download.
+  const titleKey = title => title.normalize('NFKC').trim().toLowerCase();
+  const local = new Set(ids.map(id => titleKey(trackOf(id).title)));
+  return (items || []).filter(item => !item.in_library && !local.has(titleKey(item.title)));
+}
+
+function popularRows(items) {
+  if (!items.length) return '<div class="note">No new popular songs available.</div>';
+  const tracks = items.map(registerPv), key = regList(tracks);
+  return items.map((item, i) => webRow(item, 'add-catalog', { id: tracks[i], key, index: i })).join('');
 }
 /* A photo, fan count and short bio from the web (Deezer + Wikipedia). Profiles are remembered for a week, so an
    artist you have opened (or just pointed at) shows up instantly. Nothing is shown if the artist isn't found. */
@@ -1807,10 +1737,18 @@ function applyProfile(name, res) {
   if (res.fans) $('.meta', hero).insertAdjacentHTML('beforeend', ` · ${new Intl.NumberFormat(undefined, { notation: 'compact' }).format(res.fans)} fans`);
   if (res.bio) hero.insertAdjacentHTML('afterend', `<div class="bio"><p data-act="toggle-bio" title="Click to read more">${esc(res.bio)}</p>${res.bio_url ? `<a class="bio-src" data-url="${esc(res.bio_url)}" href="${esc(res.bio_url)}">From Wikipedia</a>` : ''}</div>`);
 }
-function loadArtistProfile(name) {
-  const saved = savedProfile(name);
-  if (saved) { applyProfile(name, saved); return; } // no wait at all
-  fetchProfile(name).then(res => applyProfile(name, res));
+async function loadArtistProfile(name, ids, box) {
+  const profile = savedProfile(name) || await fetchProfile(name);
+  if (!box.isConnected) return;
+  applyProfile(name, profile);
+  if (profile?.id) {
+    try {
+      const res = await dz(`artist?id=${enc(profile.id)}`);
+      if (box.isConnected) box.innerHTML = popularRows(missingArtistSongs(res.tracks, ids));
+      return;
+    } catch { /* Keep the local library usable offline. */ }
+  }
+  box.innerHTML = '<div class="note">Popular songs are unavailable for this artist.</div>';
 }
 /* Pointing at an artist's name or card starts the lookup, so it is usually ready by the time you click. */
 let profileHover = 0;
@@ -1854,7 +1792,6 @@ function renderLibrary_() {
     <div class="actions" style="margin-top:10px"><button class="go lg" data-act="play-ids" data-key="all" aria-label="Play all">${ICON.play}</button>
     ${Object.entries(sorts).map(([k, v]) => `<button class="chip ${S.sort === k ? 'on' : ''}" data-act="sort" data-sort="${k}">${v}</button>`).join('')}</div>
     ${ids.length ? trackRows(ids, { songs: true }) : `<div class="empty"><b>No songs yet</b><div class="drop" style="justify-content:center"><button class="pill-btn" data-act="add-songs">Add songs from this computer</button><button class="pill-btn ghost" data-act="goto-add">Add from a link</button></div></div>`}`;
-  $('#view').style.setProperty('--hue', '#3a2a22');
 }
 
 /* Search text: case, accents and punctuation don't matter ("beyonce" finds "Beyoncé", "black panther"
@@ -1883,7 +1820,6 @@ function renderSearch() {
     const T = taste(), cols = ['#e8115b', '#1e3264', '#8d67ab', '#e13300', '#148a08', '#dc148c', '#477d95', '#af2896', '#503750', '#006450'];
     view.innerHTML = `<h1 class="big">Search</h1><div class="note" style="margin-top:6px">Find songs, artists and playlists in your library, or add new music from the catalog.</div>
       ${T.top.length || S.tracks.length ? `<div class="sect-title">Browse your artists</div><div class="browse">${[...T.byArtist.keys()].slice(0, 24).map((k, i) => `<a class="tile" style="background:${cols[hash32(k) % cols.length]}" href="#/artist/${enc(T.names.get(k))}">${esc(T.names.get(k))}${artHTML((T.byArtist.get(k) || [])[0])}</a>`).join('')}</div>` : ''}`;
-    view.style.setProperty('--hue', '#2d2a3a');
     return;
   }
   const nq = foldText(q), words = searchWords(q);
@@ -1908,7 +1844,6 @@ function renderSearch() {
     ${(() => { const als = albums().filter(a => matchesAll(searchText(`${a.name} ${a.artist}`), words)); return als.length ? shelf('Albums', '', als.slice(0, 12).map(albumCard)) : ''; })()}
     ${pls.length ? shelf('Playlists', '', pls.map(playlistCard)) : ''}
     <div id="web-search"></div>`;
-  view.style.setProperty('--hue', '#2d2a3a');
   clearTimeout(renderSearch.t);
   if (web.q === q && (web.cat !== null || web.catErr)) drawWeb(); // same query redrawn ("Show all"): keep the catalog results
   else renderSearch.t = setTimeout(() => webSearch(q), 450);
@@ -1916,7 +1851,11 @@ function renderSearch() {
 /* "From the catalog" (Apple's catalog) plus a YouTube search for things the catalog doesn't have (remixes, edits, new uploads). */
 const WEB_SHOWN = 8;
 let web = { q: '', cat: null, catErr: '', yt: null, ytErr: '', more: false };
-const webRow = (i, act) => `<div class="wrow"><div class="art" style="background-image:url('${esc(i.thumbnail)}')"></div><div style="min-width:0"><div class="tt">${esc(i.title)}</div><div class="ta">${esc(i.artist)}${i.album ? ' · ' + esc(i.album) : ''}${act === 'add-yt' && i.duration ? ' · ' + fmt(i.duration) : ''}</div></div><button class="add-btn ${i.in_library ? 'done' : ''}" data-act="${act}" data-key="${esc(i.id)}" ${i.in_library ? 'disabled' : ''}>${i.in_library ? 'In library' : 'Add'}</button></div>`;
+const webRow = (i, act, list = null) => {
+  const attrs = list ? `data-id="${esc(list.id)}" data-list="${list.key}" data-i="${list.index}"` : '';
+  const classes = list ? `row web-row ${P.cur?.id === list.id ? 'now' : ''}` : '';
+  return `<div class="wrow ${classes}" ${attrs}><div class="art" style="background-image:url('${esc(i.thumbnail)}')"></div><div style="min-width:0"><div class="tt">${esc(i.title)}</div><div class="ta">${esc(i.artist)}${i.album ? ' · ' + esc(i.album) : ''}${act === 'add-yt' && i.duration ? ' · ' + fmt(i.duration) : ''}</div></div><button class="add-btn ${i.in_library ? 'done' : ''}" data-act="${act}" data-key="${esc(i.id)}" ${i.in_library ? 'disabled' : ''}>${i.in_library ? 'In library' : 'Add'}</button></div>`;
+};
 function drawWeb() {
   const box = $('#web-search'); if (!box || S.q.trim() !== web.q) return;
   const cat = web.cat, yt = web.yt;
@@ -1964,7 +1903,6 @@ function renderAdd() {
       <button class="pill-btn" data-act="add-url" data-mode="track">Add song</button><button class="pill-btn ghost" data-act="add-url" data-mode="playlist">Add playlist</button></div>
     <div id="deps-banner"></div>
     <div class="jobs" id="jobs"></div><div id="web-recs"></div>`;
-  $('#view').style.setProperty('--hue', '#3a2418');
   renderJobs(); loadWebRecs(); refreshDeps();
 }
 
@@ -2001,7 +1939,27 @@ function refreshWhileImporting() {
     if (['home', 'library', 'liked', 'playlist', 'playlists', 'artist'].includes(route.name)) renderRoute(true);
   }).catch(() => { });
 }
-async function startJob(label, body, { quiet = false } = {}) {
+async function addWithButton(button, label, body) {
+  const original = button.innerHTML;
+  const textButton = button.classList.contains('add-btn');
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  if (textButton) {
+    button.innerHTML = 'Adding…<span class="add-outline" aria-hidden="true"></span>';
+  }
+  let added = false;
+  try {
+    const job = await startJob(label, body, { retry: () => addWithButton(button, label, body) });
+    added = job.status === 'done';
+  } finally {
+    button.removeAttribute('aria-busy');
+    button.disabled = added;
+    button.innerHTML = added ? (textButton ? 'In library' : ICON.check) : original;
+    button.classList.toggle('done', added);
+  }
+}
+
+async function startJob(label, body, { quiet = false, retry } = {}) {
   const job = { label, status: 'downloading', fraction: 0 };
   S.jobs.push(job); renderJobs();
   try {
@@ -2023,8 +1981,8 @@ async function startJob(label, body, { quiet = false } = {}) {
     }
   } catch (e) { job.status = 'error'; job.error = e.message; }
   renderJobs();
-  if (job.status === 'done') { if (!quiet) toast(`Added ${label}`); await loadAll(); renderLibrary(); if (['home', 'library', 'liked'].includes(route.name)) renderRoute(true); }
-  else toast(`Couldn't add ${label}`, { retry: () => startJob(label, body, { quiet }) });
+  if (job.status === 'done') { if (!quiet) toast(`Added ${label}`); await loadAll(); renderLibrary(); if (['home', 'library', 'liked', 'artist', 'dz'].includes(route.name)) renderRoute(true); }
+  else toast(`Couldn't add ${label}`, { retry: retry || (() => startJob(label, body, { quiet })) });
   return job;
 }
 
@@ -2034,7 +1992,6 @@ function renderQueue() {
     ${cur ? `<div class="sect-title">Now playing</div>${trackRows([cur.id], { album: false })}` : '<div class="empty"><b>Nothing is playing</b></div>'}
     ${P.userQ.length ? `<div class="sect-title" style="display:flex;justify-content:space-between;align-items:center">Next in queue <button class="chip" data-act="clear-queue">Clear queue</button></div><div class="note" style="margin:-4px 0 6px">Drag a song to reorder, or press × to remove it.</div>${trackRows(P.userQ, { album: false, sort: 'queue-user', queueSec: 'user' })}` : ''}
     ${ctxNext.length ? `<div class="sect-title">Next from ${esc(P.label || 'your library')}</div>${P.userQ.length ? '' : '<div class="note" style="margin:-4px 0 6px">Drag a song to reorder, or press × to remove it.</div>'}${trackRows(ctxNext, { album: false, sort: 'queue-ctx', queueSec: 'ctx' })}` : ''}`;
-  $('#view').style.setProperty('--hue', '#3a2a22');
 }
 
 function queueChanged() { renderRoute(true); renderNP(); saveStateSoon(); }
@@ -2275,7 +2232,6 @@ function renderStart() {
       <div class="drop"><button class="pill-btn" data-act="build-library">Build my library</button><span class="note" id="pick-count">${S.picked.size} picked</span><a class="pill-btn ghost" href="#/add">Paste a link instead</a></div>
       <div class="jobs" id="jobs"></div>
     </div>`;
-  $('#view').style.setProperty('--hue', '#2a1608');
   genres().then(gs => { const box = $('#genre-pick'); if (box) box.innerHTML = gs.map(g => genreTile(g, true)).join(''); renderJobs(); })
     .catch(e => { const box = $('#genre-pick'); if (box) box.innerHTML = `<div class="note">${esc(e.message)}</div>`; });
 }
@@ -2301,7 +2257,6 @@ function renderDiscover() {
     <div id="web-recs"></div>
     ${seeds.map((_, i) => `<div id="dz-like-${i}"></div>`).join('')}
     <section class="shelf"><div class="shelf-head"><div><h2>Genres</h2><div class="sub">Open one for its chart and top artists</div></div></div><div class="browse" id="genre-all"><div class="note">Loading…</div></div></section>`;
-  $('#view').style.setProperty('--hue', '#2a1608');
   if (seeds.length) loadWebRecs();
   seeds.forEach((name, i) => similarFor(name, 10, 1).then(res => {
     const box = $(`#dz-like-${i}`); if (!box || route.name !== 'discover') return;
@@ -2324,25 +2279,29 @@ async function renderGenre(id) {
     <div class="actions" style="margin-top:18px"><button class="pill-btn" data-act="add-top">Add the top 10</button></div>
     ${items.length ? previewRows(items) : '<div class="empty"><b>You have the whole chart</b></div>'}
     ${res.artists?.length ? shelf('Popular artists', '', res.artists.map(dzArtistCard)) : ''}`;
-  view.style.setProperty('--hue', '#2a1608');
   const first = $('.row', view); // the first play button should start the previews as one queue
   if (first) first.dataset.label = name;
 }
 
 async function renderDz(id) {
   const view = $('#view'); view.innerHTML = '<div class="note">Loading…</div>';
+  const loading = view.firstElementChild;
   let res;
-  try { res = await dz(`artist?id=${enc(id)}`); } catch (e) { view.innerHTML = `<div class="empty"><b>Offline</b>${esc(e.message)}</div>`; return; }
-  if (route.name !== 'dz') return;
-  const a = res.artist, T = taste(), items = stash((res.tracks || []).filter(t => !owned(t)));
+  try { res = await dz(`artist?id=${enc(id)}`); } catch (e) {
+    if (loading.isConnected) view.innerHTML = `<div class="empty"><b>Offline</b>${esc(e.message)}</div>`;
+    return;
+  }
+  if (!loading.isConnected) return;
+  const a = res.artist, ids = sourceIds('artist:' + a.name.toLowerCase());
+  const have = ids.length > 0;
+  const items = missingArtistSongs(res.tracks, ids);
   S.view = { items };
-  const have = T.byArtist.has(String(a.name).toLowerCase());
   view.innerHTML = `<div class="kicker">Artist${have ? ' · in your library' : ' · new to you'}</div>
     <div class="hero"><div class="art round" style="background-image:url('${esc(a.picture)}')"></div><div><h1 class="big">${esc(a.name)}</h1><div class="meta"><b>${a.fans ? Math.round(a.fans / 1000).toLocaleString() + 'k fans' : ''}</b></div></div></div>
-    <div class="actions">${have ? `<a class="pill-btn ghost" href="#/artist/${enc(a.name)}">Your songs</a>` : ''}<button class="pill-btn" data-act="add-top">Add top songs</button></div>
-    ${items.length ? previewRows(items) : '<div class="empty"><b>You have all their top songs</b></div>'}
+    <div class="actions">${have ? `<a class="pill-btn ghost" href="#/artist/${enc(a.name)}">Your songs</a>` : ''}${items.length ? '<button class="pill-btn" data-act="add-top">Add top songs</button>' : ''}</div>
+    ${artistSections(ids)}
     ${(res.related || []).length ? shelf('Similar artists', '', res.related.map(dzArtistCard)) : ''}`;
-  view.style.setProperty('--hue', '#1f1410');
+  $('#artist-popular').innerHTML = popularRows(items);
 }
 
 /* ----------------------------------------------------------------- library */
@@ -2949,7 +2908,6 @@ document.addEventListener('click', async e => {
       case 'delete-all': wipe('all'); return;
       case 'play-pv': playPv(d.key, actEl); return;
       case 'lyr-jump': jumpToLyric(); return;
-      case 'hype': lsSet('vinyl.hype', !hype()); applyConcert(); syncHypeSwitch(); return;
       case 'lyr-offset': {
         const next = actEl.dataset.val === '0' ? 0 : Math.max(-1000, Math.min(1000, (+lsGet('vinyl.lyricOffset', 0) || 0) + +actEl.dataset.val));
         lsSet('vinyl.lyricOffset', next);
@@ -2972,6 +2930,7 @@ document.addEventListener('click', async e => {
         try { const r = await api('/api/aisync/words', { method: 'POST' }); toast(`Timing ${plural(r.queued, 'song')}…`); } catch (e) { toast(e.message); }
         refreshAiSync(); return;
       }
+      case 'settings-group': selectSettingsGroup(d.val); return;
       case 'set-pref': lsSet('vinyl.' + d.prefKey, d.val); syncRecord(); if (route.name === 'settings') renderSettings(); return;
       case 'add-album': { const items = (S.albumMore || []).filter(i => !owned(i)); toast(`Adding ${plural(items.length, 'song')}…`); autoAddNews(items, null).then(() => { if (route.name === 'album') renderRoute(true); }); return; }
       case 'add-top': { const items = (S.view?.items || []).filter(i => !owned(i)).slice(0, 10); toast(`Adding ${items.length} songs…`); autoAddNews(items, null); return; }
@@ -3004,14 +2963,12 @@ document.addEventListener('click', async e => {
       case 'web-retry': webSearch(S.q.trim()); return;
       case 'add-yt': {
         const item = S.webItems?.[d.key]; if (!item) return;
-        actEl.disabled = true; actEl.textContent = 'Adding…';
-        startJob(item.title, { url: item.url, mode: 'track', as_playlist: true }).then(j => { if (j.status === 'done') { actEl.textContent = 'In library'; actEl.classList.add('done'); } else { actEl.textContent = 'Add'; actEl.disabled = false; } });
+        addWithButton(actEl, item.title, { url: item.url, mode: 'track', as_playlist: true });
         return;
       }
       case 'add-catalog': {
         const item = S.webItems?.[d.key]; if (!item) return;
-        actEl.disabled = true; if (actEl.classList.contains('add-btn')) actEl.textContent = 'Adding…'; else actEl.innerHTML = ICON.check;
-        startJob(`${item.title} — ${item.artist}`, { mode: 'catalog', catalog: item.catalog }).then(() => { if (actEl.classList.contains('add-btn')) { actEl.textContent = 'In library'; actEl.classList.add('done'); } });
+        addWithButton(actEl, `${item.title} — ${item.artist}`, { mode: 'catalog', catalog: item.catalog });
         return;
       }
       case 'add-url': {
