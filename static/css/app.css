@@ -371,7 +371,7 @@ body.playing[data-spincover=off] .disc .label{animation-play-state:running}
 .ctl svg{width:19px;height:19px}
 .ctl:hover{color:var(--text)}
 .ctl.on{color:var(--accent)}
-.ctl.on::after{content:"";position:absolute;bottom:1px;left:50%;width:4px;height:4px;border-radius:50%;background:currentColor;transform:translateX(-50%)}
+.ctl.on::after{content:"";position:absolute;bottom:-2px;left:50%;width:4px;height:4px;border-radius:50%;background:currentColor;transform:translateX(-50%)}
 .play-btn{width:40px;height:40px;border-radius:50%;background:var(--text);color:#111;display:grid;place-items:center}
 .play-btn svg{width:20px;height:20px}
 .play-btn:hover{transform:scale(1.06)}
