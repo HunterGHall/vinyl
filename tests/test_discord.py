@@ -31,7 +31,7 @@ class CoverTests(unittest.TestCase):
         self.assertEqual(discord._cover("Artist", "", "Song"), self.url)
         self.assertEqual(discord._cover("Artist", "", "Song"), self.url)
         self.assertEqual(discord._cover("Artist", "", "Another song"), "")
-        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_count, 3)  # the unmatched song also gets the plain search
 
     @patch.object(discover, "_get")
     def test_track_fallback_prefers_named_album(self, get):
@@ -54,6 +54,17 @@ class CoverTests(unittest.TestCase):
 
 
 class ActivityTests(unittest.TestCase):
+    @patch.object(discover, "_get")
+    def test_plain_search_ignores_title_extras(self, get):
+        found = {"artist": {"name": "Artist"}, "title": 'Song (From "A Film")', "album": {"cover_big": "https://example.com/p.jpg"}}
+        get.side_effect = lambda path: {"data": [] if "track%3A" in path or "album" in path else [found]}
+        self.assertEqual(discord._lookup_cover("Artist", "", "Song (with Guest)"), "https://example.com/p.jpg")
+
+    def test_youtube_thumbnail_is_only_for_youtube_songs(self):
+        self.assertEqual(discord._thumbnail("yt:dLl4PZtxia8"), "https://i.ytimg.com/vi/dLl4PZtxia8/mqdefault.jpg")
+        self.assertEqual(discord._thumbnail("spotify:abc"), "")
+        self.assertEqual(discord._thumbnail(""), "")
+
     def test_start_time_is_stable_when_rebuilt_later(self):
         # the worker rebuilds the status every few seconds from the same report; the timer must not move
         a = discord.activity_for({**SONG, "position": 30, "at": 1000.0}, 1000.0)

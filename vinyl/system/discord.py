@@ -147,6 +147,15 @@ def _artwork(album: dict) -> str:
     return ""
 
 
+# Extras that one catalog puts in a title and another leaves out. "Remix", "Live" and "Slowed" are not among them.
+_EXTRAS = re.compile(r"\s*[(\[](?:feat\.?|ft\.?|featuring|with|official|from)\b[^)\]]*[)\]]|\s+-\s+(?:from\b.*|(?:\d{4}\s+)?remaster.*)$"
+                     r"|\s*[(\[](?:\d{4}\s+)?remaster[^)\]]*[)\]]", re.I)
+
+
+def _bare(title: str) -> str:
+    return _EXTRAS.sub("", title or "").strip()
+
+
 def _lookup_cover(artist: str, album: str, title: str) -> str:
     from ..base import util
     from ..music import discover
@@ -175,7 +184,26 @@ def _lookup_cover(artist: str, album: str, title: str) -> str:
         if url and _name(record.get("title")) == want:
             return url
         fallback = fallback or url
-    return fallback
+    if fallback:
+        return fallback
+
+    # Deezer's field search misses plenty of songs that its plain search finds.
+    lead = re.split(r"\s+&\s+", primary)[0]
+    wanted = _name(_bare(title))
+    if not wanted:
+        return ""
+    for item in discover._data(discover._get(f"/search?limit=10&q={util.quote_all(f'{lead} {_bare(title)}')}")):
+        by = _name((item.get("artist") or {}).get("name"))
+        if by in (who, _name(primary), _name(lead)) and _name(_bare(item.get("title"))) == wanted:
+            if url := _artwork(item.get("album") or {}):
+                return url
+    return ""
+
+
+def _thumbnail(source: str) -> str:
+    """The public thumbnail of the video a song was downloaded from, for songs the catalog doesn't know."""
+    match = re.fullmatch(r"yt:([\w-]{11})", source or "")
+    return f"https://i.ytimg.com/vi/{match.group(1)}/mqdefault.jpg" if match else ""
 
 
 def _cover(artist: str, album: str, title: str = "") -> str:
@@ -248,7 +276,8 @@ def _run() -> None:
                 if link is None:
                     continue
             if song and song.get("playing") and song.get("title"):
-                song["cover_url"] = _cover(song.get("artist") or "", song.get("album") or "", song["title"])
+                song["cover_url"] = (_cover(song.get("artist") or "", song.get("album") or "", song["title"])
+                                     or _thumbnail(song.get("source")))
             activity = activity_for(song, time.time())
             key = json.dumps(activity, sort_keys=True)
             if key == last_key:

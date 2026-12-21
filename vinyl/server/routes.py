@@ -723,7 +723,8 @@ def route(req: Request) -> Response:
             settings = library.load_settings()
             discord.update(settings["discord_presence"], settings["discord_app_id"], {
                 "title": str(b.get("title") or "")[:200], "artist": str(b.get("artist") or "")[:200], "album": str(b.get("album") or "")[:200],
-                "playing": bool(b.get("playing")), "position": float(_number(b.get("position")) or 0), "duration": float(_number(b.get("duration")) or 0)})
+                "playing": bool(b.get("playing")), "position": float(_number(b.get("position")) or 0), "duration": float(_number(b.get("duration")) or 0),
+                "source": library.source_of(str(b.get("id") or ""))})
             return ok({"enabled": smtc.enabled()})
         # ---- the phone remote (this computer's window only) ----
         case ("GET", ["api", "remote"]):

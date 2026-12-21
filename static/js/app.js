@@ -890,7 +890,7 @@ function pushOverlay() {
   clearTimeout(overlayTimer);
   overlayTimer = setTimeout(() => {
     const t = P.cur; if (!t) return;
-    api('/api/media/state', { method: 'POST', body: { title: t.title, artist: t.artist, album: t.album || '', cover: t.cover ? new URL(t.cover, location.origin).href : '', playing: !audio.paused, position: audio.currentTime || 0, duration: audio.duration || t.duration || 0 } }).catch(() => { });
+    api('/api/media/state', { method: 'POST', body: { id: t.id, title: t.title, artist: t.artist, album: t.album || '', cover: t.cover ? new URL(t.cover, location.origin).href : '', playing: !audio.paused, position: audio.currentTime || 0, duration: audio.duration || t.duration || 0 } }).catch(() => { });
   }, 150);
 }
 ['play', 'pause', 'seeked', 'loadedmetadata'].forEach(ev => onPlaybackEvent(ev, pushOverlay));

@@ -554,6 +554,12 @@ def source_key(url: str):
     return None
 
 
+def source_of(track_id: str) -> str:
+    """Where a song was downloaded from ("yt:..." or "spotify:..."), or ""."""
+    row = db.connection().execute("SELECT source_key FROM sources WHERE track_id = ?", (track_id,)).fetchone()
+    return row["source_key"] if row else ""
+
+
 def existing_for_source(key):
     """Path of the library file already downloaded from this source, if it still exists."""
     if not key:
