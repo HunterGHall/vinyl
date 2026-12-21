@@ -741,7 +741,8 @@ def route(req: Request) -> Response:
         case ("POST", ["api", "remote", "state"]):
             return ok(remote.push_state(req.obj()))
         case ("GET", ["api", "remote", "poll"]):
-            return ok(remote.wait_commands(int(_number(req.param("v")) or -1), 20))
+            seen = _number(req.param("v"))
+            return ok(remote.wait_commands(int(seen) if seen is not None else -1, 20))
         case ("GET", ["api", "discord"]):
             settings = library.load_settings()
             discord.configure(settings["discord_presence"], settings["discord_app_id"])
@@ -895,7 +896,7 @@ REMOTE_FILES = {"remote.js": "js/remote.js", "remote.css": "css/remote.css", "ic
 
 
 def remote_route(req: Request) -> Response:
-    """What a phone may ask for: only under /r/<secret>/, and only the remote page, the state, commands, songs and covers."""
+    """What a phone may ask for: only under /r/<secret>/, and only playback, library and lyric operations."""
     segments = req.path.lstrip("/").split("/")
     if len(segments) < 2 or segments[0] != "r" or not remote.token_ok(segments[1]):
         return not_found()
@@ -908,11 +909,31 @@ def remote_route(req: Request) -> Response:
             return static_response(REMOTE_FILES[name], req.headers.get("If-None-Match"))
         case ("GET", ["state"]):
             phone = (req.param("c") or "phone")[:40]
-            state = remote.phone_state(phone, req.param("out") == "1")
+            state = remote.phone_state(phone, req.param("out") == "1", _number(req.param("v")))
             return Response(200, json.dumps(state).encode(), {"Content-Type": "application/json", "Cache-Control": "no-store"})
+        case ("GET", ["library"]):
+            fields = ("id", "title", "artist", "cover", "album")
+            tracks = [{k: t.get(k) for k in fields} for t in json.loads(library.library_json())]
+            with lock():
+                playlists = [{k: pl.get(k) for k in ("id", "name", "track_ids")} for pl in library.load_playlists()]
+            return ok({"tracks": tracks, "playlists": playlists})
+        case ("GET" | "POST", ["lyrics"]):
+            ident = req.text_param("id")
+            if not ident or ident != remote.current_track() or not library.safe_track_path(ident):
+                return not_found()
+            if req.method == "GET":
+                return track_lyrics(ident, False)
+            if req.param("ai") == "1":
+                if not library.lyrics_enabled() or not aisync.enqueue(ident):
+                    return err(400, "AI sync unavailable")
+                result = ok({"ai": "pending"})
+            else:
+                result = track_lyrics(ident, True)
+            remote.send_command({"cmd": "lyrics-updated", "id": ident})
+            return result
         case ("POST", ["cmd"]):
             body = req.obj()
-            return ok({"ok": remote.send_command({k: body[k] for k in ("cmd", "to", "id") if k in body})})
+            return ok({"ok": remote.send_command({k: body[k] for k in ("cmd", "to", "id", "playlist") if k in body})})
         case ("GET", ["audio", name]):
             file = library.safe_track_path(name)
             return serve_file(file, req.headers.get("Range"), CACHE_REVALIDATE) if file else not_found()
