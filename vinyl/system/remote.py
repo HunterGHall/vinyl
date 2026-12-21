@@ -2,7 +2,7 @@
 through the phone.
 
 Vinyl's own server only listens on this computer. Sharing starts a second, small server on the Wi-Fi address that serves
-nothing but the remote page, the song being played and its cover, and only to people who have the secret in the web
+the remote page, library, lyrics, audio and covers, and only to people who have the secret in the web
 address (the QR code is that address). The page in the Vinyl window stays in charge of the queue and the playing state:
 it pushes that state here, the phone reads it and sends commands back (the window long-polls for them, like media keys).
 When the phone plays the sound, it follows the window's position and the window mutes itself.
@@ -16,7 +16,7 @@ import threading
 import time
 
 PHONE_TIMEOUT = 10.0  # a phone that hasn't asked for the state for this long is gone
-COMMANDS = {"play", "pause", "toggle", "next", "prev", "seek", "shuffle", "repeat", "jump", "like"}
+COMMANDS = {"play", "pause", "toggle", "next", "prev", "seek", "shuffle", "repeat", "jump", "like", "select", "lyrics-updated"}
 
 _lock = threading.Lock()
 _signal = threading.Condition(_lock)
@@ -24,6 +24,7 @@ _server = None
 _token = ""
 _np: dict = {}
 _stamp = 0.0
+_revision = 0
 _cmds: list = []
 _phones: dict = {}  # phone id -> (last seen, is it playing the sound)
 _version = 0  # bumped when a command arrives or who is connected changes, so the window's poll returns
@@ -70,10 +71,12 @@ def start(make_server) -> str:
 
 
 def stop() -> None:
-    global _server, _token, _version
+    global _server, _token, _version, _np
     with _lock:
         server, _server, _token = _server, None, ""
         _phones.clear()
+        _cmds.clear()
+        _np = {}
         _version += 1
         _signal.notify_all()
     if server is not None:
@@ -100,13 +103,20 @@ def status() -> dict:
 
 def push_state(state: dict) -> dict:
     """The window says what is playing. Returns who is connected, so it knows whether to stay quiet."""
-    global _np, _stamp
+    global _np, _stamp, _revision
     with _lock:
         _np, _stamp = state, time.monotonic()
+        _revision += 1
+        _signal.notify_all()
         return _summary(_stamp)
 
 
-def phone_state(phone: str, plays_sound: bool) -> dict:
+def current_track():
+    with _lock:
+        return _np.get("id")
+
+
+def phone_state(phone: str, plays_sound: bool, seen=None) -> dict:
     """What a phone sees: the window's state, with the position brought up to date."""
     global _version
     now = time.monotonic()
@@ -117,7 +127,15 @@ def phone_state(phone: str, plays_sound: bool) -> dict:
         if before != after:
             _version += 1
             _signal.notify_all()
-        state = dict(_np)
+        # Wake on playback changes, with a heartbeat well inside PHONE_TIMEOUT.
+        session = _token
+        if seen == _revision and before == after:
+            _signal.wait_for(lambda: _revision != seen or session != _token, timeout=3)
+        if session != _token:
+            return {}
+        elapsed = time.monotonic() - now
+        now += elapsed
+        state = dict(_np, revision=_revision, waited=elapsed)
         if state and state.get("playing"):
             state["position"] = min(float(state.get("duration") or 1e9), float(state.get("position") or 0) + now - _stamp)
         state["age"] = round(now - _stamp, 2) if _stamp else None
