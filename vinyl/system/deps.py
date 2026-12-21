@@ -85,12 +85,30 @@ def extra_dirs() -> list:
         return list(_cache["dirs"])
 
 
+_runs: dict = {}  # path -> (checked at, whether it starts)
+
+
+def _starts(path: Path) -> bool:
+    """Uninstalling Python leaves its yt-dlp.exe behind: a file that exists but only exits with an error."""
+    at, good = _runs.get(path, (None, False))
+    if at is None or time.monotonic() - at >= 60:
+        try:
+            good = subprocess.run([str(path), "--version"], capture_output=True, stdin=subprocess.DEVNULL, timeout=30,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
+        except subprocess.TimeoutExpired:
+            good = True  # slow to start (antivirus) is not broken
+        except OSError:
+            good = False
+        _runs[path] = (time.monotonic(), good)
+    return good
+
+
 def find(name: str):
     """Where `name` is installed: on PATH, or in one of the usual places."""
     on_path = [Path(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     for directory in on_path + extra_dirs():
         candidate = _exe(directory, name)
-        if _is_file(candidate):
+        if _is_file(candidate) and (name != "yt-dlp" or _starts(candidate)):
             return candidate
     return None
 
