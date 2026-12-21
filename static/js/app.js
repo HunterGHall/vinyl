@@ -485,6 +485,7 @@ function startRadio(t) {
 }
 
 function syncControls() {
+  pushRemote();
   syncShell(); // the taskbar's Repeat button follows
   $('#b-shuffle').classList.toggle('on', P.shuffle);
   const rp = $('#b-repeat');
@@ -557,11 +558,11 @@ function pushRemote() {
     const t = P.cur;
     const body = t && !t.isPv ? {
       id: t.id, title: t.title, artist: t.artist, album: t.album || '', cover: t.cover || '', duration: audio.duration || t.duration || 0,
-      position: audio.currentTime || 0, playing: !audio.paused, shuffle: P.shuffle, repeat: P.repeat,
+      position: audio.currentTime || 0, lyricOffset: lyricOffset(), playing: !audio.paused, shuffle: P.shuffle, repeat: P.repeat,
       queue: [...P.userQ, ...P.order.slice(P.pos + 1)].slice(0, 25).map(trackOf).filter(Boolean).map(x => ({ id: x.id, title: x.title, artist: x.artist, cover: x.cover || '' })),
     } : {};
     try { applyRemote(await api('/api/remote/state', { method: 'POST', body })); } catch { /* the server is gone */ }
-  }, 120);
+  }, 12);
 }
 ['play', 'pause', 'seeked', 'loadedmetadata'].forEach(ev => audio.addEventListener(ev, pushRemote));
 setInterval(pushRemote, 4000); // also keeps the phone's idea of the position honest
@@ -581,6 +582,17 @@ function remoteCmd(c) {
     case 'seek': if (Number.isFinite(+c.to) && audio.duration) audio.currentTime = Math.max(0, Math.min(audio.duration, +c.to)); break;
     case 'shuffle': toggleShuffle(); break;
     case 'repeat': cycleRepeat(); break;
+    case 'select': {
+      const key = typeof c.playlist === 'string' ? 'playlist:' + c.playlist : 'all';
+      const ids = sourceIds(key).filter(id => S.by.has(id));
+      const index = ids.indexOf(c.id);
+      if (index >= 0) setContext(ids, index, { label: sourceLabel(key) });
+      break;
+    }
+    case 'lyrics-updated':
+      lyricCache.delete(c.id);
+      if (S.np && S.lyrics && P.cur?.id === c.id) loadLyrics(P.cur);
+      break;
     case 'jump': if (typeof c.id === 'string') jumpTo(c.id); break;
     case 'like': if (P.cur && !P.cur.isPv) toggleLike(P.cur.id); break;
   }
@@ -605,26 +617,69 @@ async function phoneDialog() {
   try { s = await api('/api/remote', { method: 'POST', body: { enabled: true } }); } catch (e) { toast(e.message); return; }
   applyRemote(s); pushRemote();
   const w = $('#modal');
-  w.innerHTML = `<div class="modal phone" role="dialog" aria-modal="true" aria-label="Phone remote"><h3>Control Vinyl from your phone</h3>
-    <p>Scan this with your phone's camera. Your phone and this computer need to be on the same Wi-Fi. The first time, Windows may ask to allow Vinyl on the network: choose Private networks.</p>
-    <img class="qr" alt="QR code for the phone remote" src="/api/remote/qr.svg?t=${Date.now()}">
-    <div class="qr-url" id="ph-url">${esc(s.url)}</div>
-    <p class="note" id="ph-status"></p>
-    <div class="btns"><button class="chip" data-c="stop">Stop sharing</button><button class="chip" data-c="reset">New code</button><button class="pill-btn" data-c="">Done</button></div></div>`;
+  w.innerHTML = `<div class="modal phone" role="dialog" aria-modal="true" aria-labelledby="ph-title">
+    <div class="phone-pair">
+      <img class="qr" alt="Scan to open the Vinyl remote" src="/api/remote/qr.svg?t=${Date.now()}">
+      <div class="phone-info">
+        <h3 id="ph-title">Phone remote</h3>
+        <div id="ph-status" role="status"></div>
+        <p>Connect your phone to the same Wi-Fi as this computer, then scan the code with your camera.</p>
+        <div class="phone-link"><code id="ph-url">${esc(s.url)}</code>
+          <button class="icon-btn" data-c="copy" aria-label="Copy remote link" title="Copy remote link">${ICON.copy}</button>
+        </div>
+      </div>
+    </div>
+    <details><summary>Having trouble connecting?</summary>
+      <p>If Windows asks for network access, allow Vinyl on private networks. You can also copy the link and open it in your phone's browser.</p>
+    </details>
+    <div class="btns">
+      <button class="chip" data-c="stop">Stop sharing</button>
+      <button class="chip" data-c="reset" title="Replace the code and invalidate the existing link">New code</button>
+      <button class="pill-btn" data-c="">Done</button>
+    </div></div>`;
   w.hidden = false;
-  const status = () => { $('#ph-status').textContent = !remote.on ? '' : remote.output ? 'Playing on your phone' : remote.phones ? `${remote.phones} phone${remote.phones > 1 ? 's' : ''} connected` : 'Waiting for a phone to scan…'; };
+  const dialog = $('.phone', w), indicator = $('#ph-status', dialog);
+  const status = () => {
+    const label = !remote.on ? 'Sharing stopped' : remote.output ? 'Playing on your phone' : remote.phones ? `${remote.phones} phone${remote.phones > 1 ? 's' : ''} connected` : 'Waiting for connection';
+    if (indicator.textContent !== label) indicator.textContent = label;
+    indicator.classList.toggle('connected', remote.on && !!(remote.phones || remote.output));
+  };
   status();
-  const timer = setInterval(async () => { try { applyRemote(await api('/api/remote')); status(); } catch { } }, 1500);
-  const close = () => { clearInterval(timer); w.hidden = true; w.innerHTML = ''; modal.close = null; };
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (busy) return;
+    try {
+      const state = await api('/api/remote');
+      if (dialog.isConnected && !busy) { applyRemote(state); status(); }
+    } catch { /* Try again on the next poll. */ }
+  }, 1500);
+  const close = () => {
+    clearInterval(timer); w.hidden = true; w.innerHTML = ''; modal.close = null;
+    $('#b-phone').focus();
+  };
   modal.close = close;
+  $('[data-c=""]', dialog).focus();
   w.onclick = async e => {
     const b = e.target.closest('[data-c]');
-    if (e.target === w || (b && b.dataset.c === '')) { close(); return; }
-    if (!b) return;
-    if (b.dataset.c === 'stop') { try { applyRemote(await api('/api/remote', { method: 'POST', body: { enabled: false } })); } catch { } close(); toast('Phone sharing stopped'); }
-    if (b.dataset.c === 'reset') {
-      try { s = await api('/api/remote/reset', { method: 'POST' }); applyRemote(s); $('.qr', w).src = `/api/remote/qr.svg?t=${Date.now()}`; $('#ph-url').textContent = s.url; pushRemote(); } catch (err) { toast(err.message); }
-    }
+    if (e.target === w || b?.dataset.c === '') { close(); return; }
+    if (!b || busy) return;
+    if (b.dataset.c === 'copy') { await copyText(s.url, 'Remote link copied'); return; }
+    busy = true;
+    try {
+      if (b.dataset.c === 'stop') {
+        applyRemote(await api('/api/remote', { method: 'POST', body: { enabled: false } }));
+        if (dialog.isConnected) close();
+        toast('Phone sharing stopped');
+      } else if (b.dataset.c === 'reset') {
+        s = await api('/api/remote/reset', { method: 'POST' });
+        applyRemote(s); pushRemote();
+        if (!dialog.isConnected) return;
+        $('.qr', dialog).src = `/api/remote/qr.svg?t=${Date.now()}`;
+        $('#ph-url', dialog).textContent = s.url;
+        status();
+      }
+    } catch (err) { toast(err.message); }
+    finally { busy = false; }
   };
 }
 $('#b-phone').onclick = phoneDialog;
