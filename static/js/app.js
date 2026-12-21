@@ -358,8 +358,16 @@ function applyVolume() {
   let v = (P.vol / 100) ** 2;
   if (S.settings?.normalize_volume !== false && P.cur && P.cur.gain_db != null) v *= Math.min(1, 10 ** (P.cur.gain_db / 20));
   audio.volume = Math.max(0, Math.min(1, v));
-  $('#vol').value = P.vol; $('#vol').style.setProperty('--p', P.vol + '%');
-  $('#b-mute').innerHTML = P.vol === 0 ? ICON.mute : ICON.vol;
+  const slider = $('#vol'), mute = $('#b-mute'), level = P.vol + '%';
+  slider.value = P.vol;
+  slider.style.setProperty('--p', level);
+  slider.setAttribute('aria-valuetext', level);
+  const bubble = $('#vol-level');
+  bubble.textContent = level;
+  bubble.style.setProperty('--level', P.vol / 100);
+  mute.title = P.vol ? 'Mute' : 'Unmute';
+  mute.setAttribute('aria-label', mute.title);
+  mute.innerHTML = P.vol ? ICON.vol : ICON.mute;
 }
 
 function setContext(ids, start = 0, { shuffle = P.shuffle, label = '' } = {}) {
@@ -522,7 +530,30 @@ $('#b-prev').onclick = prev;
 $('#b-shuffle').onclick = toggleShuffle;
 $('#b-repeat').onclick = () => cycleRepeat();
 $('#b-mute').onclick = () => { if (P.vol) { P.prevVol = P.vol; P.vol = 0; } else P.vol = P.prevVol || 70; applyVolume(); lsSet('vinyl.vol', P.vol); };
-$('#vol').oninput = e => { P.vol = +e.target.value; applyVolume(); lsSet('vinyl.vol', P.vol); };
+const volumeSlider = $('#vol');
+function positionVolumeBubble(event) {
+  const track = volumeSlider.getBoundingClientRect();
+  const x = Math.max(0, Math.min(track.width, event.clientX - track.left));
+  $('#vol-level').style.setProperty('--cursor', x + 'px');
+}
+function followVolumeThumb() {
+  $('#vol-level').style.removeProperty('--cursor');
+}
+volumeSlider.onpointerdown = event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  const drag = new AbortController();
+  const options = { signal: drag.signal, capture: true };
+  const finish = () => {
+    drag.abort();
+    followVolumeThumb();
+  };
+  positionVolumeBubble(event);
+  window.addEventListener('pointermove', e => {
+    if (e.pointerId === event.pointerId) positionVolumeBubble(e);
+  }, options);
+  for (const type of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(type, finish, options);
+};
+volumeSlider.oninput = e => { P.vol = +e.target.value; applyVolume(); lsSet('vinyl.vol', P.vol); };
 $('#seek').addEventListener('input', e => { seeking = true; e.target.style.setProperty('--p', e.target.value / 10 + '%'); $('#t-cur').textContent = fmt(e.target.value / 1000 * (audio.duration || 0)); });
 $('#seek').addEventListener('change', e => { if (audio.duration) audio.currentTime = e.target.value / 1000 * audio.duration; seeking = false; });
 $('#b-queue').onclick = () => go(route.name === 'queue' ? '#/home' : '#/queue');
