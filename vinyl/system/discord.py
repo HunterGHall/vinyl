@@ -5,7 +5,7 @@ here except what appears in the status. It is off unless the user turns it on, a
 application, which also gives the status its name. The page tells us what is playing (POST /api/media/state), as it
 does for the Windows media overlay; a worker thread keeps the status in step, at most one update every few seconds
 (Discord allows about five per twenty). The album cover has to be a public web address, so it is looked up on Deezer
-(the same catalog Discover uses), matched by artist and album, and left out when there is no confident match.
+(the same catalog Discover uses), matched by artist and album or track title, and left out when there is no confident match.
 
 If Discord isn't running the worker keeps retrying quietly; nothing here may ever affect playback."""
 
@@ -135,28 +135,67 @@ def _pad(text: str) -> str:
     return text if len(text) >= 2 else text + "\u200b" * (2 - len(text))  # Discord wants at least two characters
 
 
-def _cover(artist: str, album: str) -> str:
-    """A public Deezer cover address for the album, or '' when there isn't a confident match."""
-    key = (artist.lower(), album.lower())
-    if key in _covers:
-        return _covers[key]
-    url = ""
-    if artist and album:
-        try:
-            from ..base import util
-            from ..music import discover
+def _name(value: str) -> str:
+    return "".join(c for c in (value or "").casefold() if c.isalnum())
 
-            q = util.quote_all(f'artist:"{artist}" album:"{album}"')
-            want, who = discover._plain_name(album), discover._plain_name(artist)
-            for item in discover._data(discover._get(f"/search/album?limit=6&q={q}")):
-                same_album = discover._plain_name(item.get("title")) == want
-                same_artist = discover._plain_name((item.get("artist") or {}).get("name")) == who
-                if same_album and same_artist and item.get("cover_big"):
-                    url = item["cover_big"]
-                    break
-        except Exception:
-            url = ""
-    _covers[key] = url
+
+def _artwork(album: dict) -> str:
+    for field in ("cover_big", "cover_xl", "cover_medium", "cover"):
+        url = album.get(field)
+        if isinstance(url, str) and url.startswith("https://"):
+            return url
+    return ""
+
+
+def _lookup_cover(artist: str, album: str, title: str) -> str:
+    from ..base import util
+    from ..music import discover
+
+    who, want = _name(artist), _name(album)
+    if want:
+        q = util.quote_all(f'artist:"{artist}" album:"{album}"')
+        for item in discover._data(discover._get(f"/search/album?limit=6&q={q}")):
+            if _name((item.get("artist") or {}).get("name")) == who and _name(item.get("title")) == want:
+                if url := _artwork(item):
+                    return url
+
+    # Singles and compilations often have missing or different album credits.
+    # Keep version labels in the title so a remix cannot match the original.
+    primary = re.split(r"\s+(?:feat\.?|ft\.?|featuring)\s+|,\s+", artist, maxsplit=1, flags=re.I)[0]
+    if not _name(title) or not _name(primary):
+        return ""
+    q = util.quote_all(f'artist:"{primary}" track:"{title}"')
+    fallback = ""
+    for item in discover._data(discover._get(f"/search?limit=10&q={q}")):
+        by = _name((item.get("artist") or {}).get("name"))
+        if by not in (who, _name(primary)) or _name(item.get("title")) != _name(title):
+            continue
+        record = item.get("album") or {}
+        url = _artwork(record)
+        if url and _name(record.get("title")) == want:
+            return url
+        fallback = fallback or url
+    return fallback
+
+
+def _cover(artist: str, album: str, title: str = "") -> str:
+    """Retry transient catalog errors on the next worker interval, even mid-song."""
+    if not _name(artist) or not (album or title):
+        return ""
+    key = (artist.casefold(), album.casefold(), title.casefold())
+    expires, url = _covers.get(key, (0, ""))
+    if time.monotonic() < expires:
+        return url
+    from ..music.discover import CatalogError
+
+    try:
+        url = _lookup_cover(artist, album, title)
+        ttl = 3600 if url else 300
+    except (CatalogError, OSError, ValueError, TypeError, AttributeError):
+        url, ttl = "", RETRY
+    if len(_covers) >= 512:
+        _covers.pop(next(iter(_covers)))
+    _covers[key] = (time.monotonic() + ttl, url)
     return url
 
 
@@ -209,7 +248,7 @@ def _run() -> None:
                 if link is None:
                     continue
             if song and song.get("playing") and song.get("title"):
-                song["cover_url"] = _cover(song.get("artist") or "", song.get("album") or "")
+                song["cover_url"] = _cover(song.get("artist") or "", song.get("album") or "", song["title"])
             activity = activity_for(song, time.time())
             key = json.dumps(activity, sort_keys=True)
             if key == last_key:
@@ -217,9 +256,9 @@ def _run() -> None:
             gap = MIN_GAP - (time.monotonic() - last_send)
             if gap > 0:
                 time.sleep(gap)  # a newer song or seek may arrive meanwhile; take the latest
-                with _lock:
-                    song2 = dict(_want["song"]) if _want["song"] else None
-                if song2 != want["song"]:
+            # A catalog request can outlast a track change, pause or settings change.
+            with _lock:
+                if _want != want:
                     _wake.set()
                     continue
             link.send(activity)

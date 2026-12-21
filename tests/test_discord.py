@@ -5,10 +5,52 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
+
+from vinyl.music import discover
 
 from vinyl.system import discord
 
 SONG = {"title": "Take On Me", "artist": "a-ha", "album": "Hunting High & Low", "playing": True, "position": 30, "duration": 225}
+
+
+class CoverTests(unittest.TestCase):
+    url = "https://example.com/cover.jpg"
+
+    def setUp(self):
+        cache = patch.object(discord, "_covers", {})
+        cache.start()
+        self.addCleanup(cache.stop)
+
+    @patch.object(discover, "_get")
+    def test_missing_album_uses_track_and_artist(self, get):
+        get.return_value = {"data": [
+            {"title": "Song", "artist": {"name": "Other"}, "album": {"cover_big": "https://wrong"}},
+            {"title": "Song", "artist": {"name": "Artist"}, "album": {"cover_medium": self.url}},
+        ]}
+        self.assertEqual(discord._cover("Artist", "", "Song"), self.url)
+        self.assertEqual(discord._cover("Artist", "", "Song"), self.url)
+        self.assertEqual(discord._cover("Artist", "", "Another song"), "")
+        self.assertEqual(get.call_count, 2)
+
+    @patch.object(discover, "_get")
+    def test_track_fallback_prefers_named_album(self, get):
+        def track(album, url):
+            return {"title": "Song", "artist": {"name": "Artist"}, "album": {"title": album, "cover_big": url}}
+        get.side_effect = [{"data": []}, {"data": [track("Compilation", "https://other"), track("Album", self.url)]}]
+        self.assertEqual(discord._cover("Artist feat. Guest", "Album", "Song"), self.url)
+
+    @patch.object(discover, "_get")
+    def test_catalog_failure_expires_and_recovers(self, get):
+        get.side_effect = [discover.CatalogError("offline"), {"data": [
+            {"title": "Album", "artist": {"name": "Artist"}, "cover_big": self.url}
+        ]}]
+        with patch.object(discord.time, "monotonic", return_value=100) as clock:
+            self.assertEqual(discord._cover("Artist", "Album", "Song"), "")
+            self.assertEqual(discord._cover("Artist", "Album", "Song"), "")
+            clock.return_value += discord.RETRY
+            self.assertEqual(discord._cover("Artist", "Album", "Song"), self.url)
+        self.assertEqual(get.call_count, 2)
 
 
 class ActivityTests(unittest.TestCase):

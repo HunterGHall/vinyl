@@ -1162,7 +1162,10 @@ function trackRows(ids, { album = true, removeFrom = null, sort = '', queueSec =
   const rows = ids.map((id, i) => rowHTML(id, i, key, { album, removeFrom, queueSec, added: songs })).join('');
   // the Songs page has clickable column headers and a Date added column
   const head = songs
-    ? `<div class="tl-head"><div style="text-align:center">#</div><div>${sortTh('title', 'Title')}</div>${album ? `<div class="alb">${sortTh('album', 'Album')}</div>` : ''}<div class="added">${sortTh('added', 'Date added')}</div><div></div><div style="text-align:right">${sortTh('duration', 'Time')}</div><div></div></div>`
+    ? `<div class="tl-head"><div style="text-align:center">#</div><div>${sortTh('title', 'Title')}</div>${album ? `<div class="alb">${sortTh('album', 'Album')}</div>` : ''}<div class="added">${sortTh('added', 'Date added')}</div><div></div><div class="dur" style="text-align:right">${sortTh('duration', 'Time')}</div>
+      <button id="show-columns" data-act="show-columns" title="Show columns" aria-label="Show columns" aria-expanded="false" aria-controls="menu">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3.5" width="16" height="13" rx="2.5"/><path d="M7.3 4v12M12.7 4v12"/></svg>
+      </button></div>`
     : `<div class="tl-head"><div style="text-align:center">#</div><div>Title</div>${album ? '<div class="alb">Album</div>' : ''}<div></div><div style="text-align:right">Time</div><div></div></div>`;
   return `<div class="tl ${album ? '' : 'no-album'} ${songs ? 'has-added' : ''}" ${sort ? `data-sort="${esc(sort)}"` : ''}>${head}${rows}</div>`;
 }
@@ -1900,6 +1903,45 @@ function followSort(ids) {
   if (!P.shuffle) { P.order = ids.slice(); P.pos = P.order.indexOf(at); }
   saveStateSoon();
 }
+const songColumns = { artwork: 'Artwork', artist: 'Artist', album: 'Album', added: 'Date added', time: 'Time' };
+const savedColumns = lsGet('vinyl.hiddenColumns', []);
+const hiddenColumns = new Set(Array.isArray(savedColumns) ? savedColumns : []);
+
+function applySongColumns() {
+  const list = $('.tl.has-added');
+  if (!list) return;
+  for (const key of Object.keys(songColumns)) list.classList.toggle('hide-' + key, hiddenColumns.has(key));
+}
+
+function showSongColumns(x, y) {
+  const trigger = $('#show-columns');
+  const items = Object.entries(songColumns).map(([key, label]) => ({
+    label, icon: ICON.check, keep: true,
+    run() {
+      if (hiddenColumns.has(key)) hiddenColumns.delete(key);
+      else hiddenColumns.add(key);
+      lsSet('vinyl.hiddenColumns', [...hiddenColumns]);
+      applySongColumns();
+      updateChecks();
+    },
+  }));
+  function updateChecks() {
+    Object.keys(songColumns).forEach((key, i) => {
+      const button = menu.querySelector(`[data-mi="${i}"]`);
+      button.setAttribute('aria-pressed', String(!hiddenColumns.has(key)));
+    });
+  }
+  items.push({ sep: true }, { label: 'Restore defaults', run() {
+    hiddenColumns.clear();
+    lsSet('vinyl.hiddenColumns', []);
+    applySongColumns();
+    trigger.focus();
+  } });
+  openMenu(x, y, items);
+  trigger.setAttribute('aria-expanded', 'true');
+  updateChecks();
+}
+
 function renderLibrary_() {
   const sorts = { added: 'Recently added', title: 'Title', artist: 'Artist', plays: 'Most played' };
   const ids = librarySorted();
@@ -1907,6 +1949,7 @@ function renderLibrary_() {
     <div class="actions" style="margin-top:10px"><button class="go lg" data-act="play-ids" data-key="all" aria-label="Play all">${ICON.play}</button>
     ${Object.entries(sorts).map(([k, v]) => `<button class="chip ${S.sort === k ? 'on' : ''}" data-act="sort" data-sort="${k}">${v}</button>`).join('')}</div>
     ${ids.length ? trackRows(ids, { songs: true }) : `<div class="empty"><b>No songs yet</b><div class="drop" style="justify-content:center"><button class="pill-btn" data-act="add-songs">Add songs from this computer</button><button class="pill-btn ghost" data-act="goto-add">Add from a link</button></div></div>`}`;
+  applySongColumns();
 }
 
 /* Search text: case, accents and punctuation don't matter ("beyonce" finds "Beyoncé", "black panther"
@@ -2430,8 +2473,15 @@ function renderLibrary() {
 /* ------------------------------------------------------------ menus + modal */
 
 const menu = $('#menu');
-function closeMenu() { menu.hidden = true; menu.innerHTML = ''; }
+function closeMenu() {
+  if (menu.hidden) return;
+  const trigger = $('#show-columns[aria-expanded=true]');
+  if (trigger && menu.contains(document.activeElement)) trigger.focus({ preventScroll: true });
+  trigger?.setAttribute('aria-expanded', 'false');
+  menu.hidden = true; menu.innerHTML = '';
+}
 function openMenu(x, y, items) {
+  closeMenu();
   menu.innerHTML = items.map((it, i) => it.sep ? '<div class="msep"></div>' : it.head ? `<div class="mhead">${esc(it.head)}</div>` : `<button class="mi ${it.danger ? 'danger' : ''}" data-mi="${i}">${it.icon || ''}${esc(it.label)}</button>`).join('');
   menu.hidden = false;
   const w = menu.offsetWidth, h = menu.offsetHeight;
@@ -2446,7 +2496,7 @@ menu.addEventListener('click', e => {
   if (!keep) closeMenu();
   it.run?.();
 });
-document.addEventListener('mousedown', e => { if (!menu.hidden && !menu.contains(e.target)) closeMenu(); });
+document.addEventListener('mousedown', e => { if (!menu.hidden && !menu.contains(e.target) && !e.target.closest('#show-columns[aria-expanded=true]')) closeMenu(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeMenu(); closeModal(); if (S.np && menu.hidden && $('#modal').hidden) { S.np = false; applyNPState(); } } });
 $('#view').addEventListener('scroll', () => closeMenu());
 
@@ -3061,6 +3111,12 @@ document.addEventListener('click', async e => {
       case 'playlist-menu': playlistMenu(d.id, r.left, r.bottom + 4); return;
       case 'pl-describe': describePlaylist(d.id); return;
       case 'goto-add': go('#/add'); return;
+      case 'show-columns': {
+        if (!menu.hidden) { closeMenu(); return; }
+        const rect = actEl.getBoundingClientRect();
+        showSongColumns(rect.right - 220, rect.bottom + 6);
+        return;
+      }
       case 'sort': setSort(d.sort); return;
       case 'pl-sort': { const all = lsGet('vinyl.plSort', {}); if (d.sort === 'custom') delete all[d.pid]; else all[d.pid] = d.sort; lsSet('vinyl.plSort', all); followSort(sourceIds('playlist:' + d.pid)); renderRoute(true); return; }
       case 'queue-remove': queueRemove(d.sec, +d.i); return;
@@ -3157,6 +3213,11 @@ document.addEventListener('keydown', e => {
   else if (e.key === '/') { e.preventDefault(); $('#q').focus(); }
 });
 document.addEventListener('contextmenu', e => {
+  if (e.target.closest('.tl.has-added .tl-head')) {
+    e.preventDefault();
+    showSongColumns(e.clientX, e.clientY);
+    return;
+  }
   const row = e.target.closest('.row'); if (row?.dataset.id) { e.preventDefault(); trackMenu(row.dataset.id, e.clientX, e.clientY, route.name === 'playlist' ? route.arg : null); return; }
   const li = e.target.closest('.lib-item[data-pl]'); if (li) { e.preventDefault(); playlistMenu(li.dataset.pl, e.clientX, e.clientY); return; }
   const cd = e.target.closest('.card[data-kind]');

@@ -147,7 +147,19 @@ h1.big{font:650 clamp(28px,4cqw,36px)/1.1 var(--display);letter-spacing:-.025em}
 /* tracklist */
 .tl-head,.row{display:grid;grid-template-columns:44px minmax(0,6fr) minmax(0,3fr) 44px 64px 40px;align-items:center;gap:10px;padding:0 10px}
 .tl.no-album .tl-head,.tl.no-album .row{grid-template-columns:44px minmax(0,1fr) 44px 64px 40px}
-.tl.has-added .tl-head,.tl.has-added .row{grid-template-columns:44px minmax(0,6fr) minmax(0,3fr) 108px 44px 64px 40px}
+.tl.has-added .more,#show-columns{justify-self:end}
+.tl.has-added .dur{padding-right:8px}
+#show-columns{display:grid;place-items:center;width:32px;height:28px;padding:0;border-radius:8px;color:inherit}
+#show-columns svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6}
+#show-columns:hover,#show-columns[aria-expanded=true]{background:var(--hover);color:var(--text)}
+.mi[aria-pressed=false] svg{visibility:hidden}
+.tl.has-added .tl-head,.tl.has-added .row{grid-template-columns:44px minmax(0,6fr) var(--album-col,minmax(0,3fr)) var(--added-col,108px) 44px var(--time-col,64px) 40px}
+/* Empty track definitions remove the column and its gap in both header and rows. */
+.tl.hide-album{--album-col: ;}
+.tl.hide-added{--added-col: ;}
+.tl.hide-time{--time-col: ;}
+.tl.hide-album .alb,.tl.hide-added .added,.tl.hide-time .dur,
+.tl.hide-artwork .title .art,.tl.hide-artist .title .ta{display:none}
 .row .added{color:var(--faint);font-size:13px;white-space:nowrap}
 .tl-head .th{display:inline-flex;align-items:center;gap:5px;padding:0;font:inherit;color:inherit;background:none;cursor:pointer}
 .tl-head .th:hover,.tl-head .th.on{color:var(--text)}
@@ -485,7 +497,7 @@ body.has-sel .toasts{bottom:calc(var(--dockh) + 90px)}
 @media(max-width:820px){.stage{grid-template-columns:1fr}.stage-info{display:none}}
 @container (max-width:700px){
   .view{padding-left:18px;padding-right:18px}
-  .tl-head,.row,.tl.no-album .tl-head,.tl.no-album .row,.tl.has-added .tl-head,.tl.has-added .row{grid-template-columns:34px minmax(0,1fr) 40px 52px 32px;gap:6px;padding:0 4px}
+  .tl-head,.row,.tl.no-album .tl-head,.tl.no-album .row,.tl.has-added .tl-head,.tl.has-added .row{grid-template-columns:34px minmax(0,1fr) 40px var(--time-col,52px) 32px;gap:6px;padding:0 4px}
   .wrow.row{grid-template-columns:48px minmax(0,1fr) auto auto;gap:12px;padding:6px 10px}
   .alb,.added{display:none}
   .hero{gap:16px}
