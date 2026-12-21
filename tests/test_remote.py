@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -83,6 +84,50 @@ class RemoteTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req, timeout=5)
         self.assertEqual(e.exception.code, 404)
+
+    def test_phone_waits_for_new_playback_state(self):
+        remote.push_state({"position": 3})
+        seen = remote.phone_state("phone", False)["revision"]
+        update = threading.Timer(0.1, remote.push_state, args=({"position": 12},))
+        update.start()
+        try:
+            state = remote.phone_state("phone", False, seen)
+            self.assertEqual(state["position"], 12)
+            self.assertGreater(state["revision"], seen)
+            self.assertLess(state["waited"], 2)
+        finally:
+            update.join()
+
+    def test_browse_library_and_select_from_playlist(self):
+        track = "A - B.mp3"
+        playlist = dict(id="mix", name="Mix", track_ids=[track], description="private")
+        with patch.object(routes.library, "load_playlists", return_value=[playlist]):
+            result = json.loads(self.get(self.base + "library")[1])
+        self.assertEqual(result["tracks"][0]["id"], track)
+        self.assertEqual(result["playlists"][0]["track_ids"], [track])
+        self.assertNotIn("description", result["playlists"][0])
+        cmd = {"cmd": "select", "id": track, "playlist": "mix"}
+        with urllib.request.urlopen(self.base + "cmd", json.dumps(cmd).encode(), timeout=2):
+            self.assertEqual(remote.wait_commands(-1, 0)["cmds"], [cmd])
+
+    def test_lyrics_only_for_current_track(self):
+        url = self.base + "lyrics?id=A%20-%20B.mp3"
+        self.assertEqual(self.get(url)[0], 404)
+        remote.push_state({"id": "A - B.mp3"})
+        with patch.object(routes, "track_lyrics", return_value=routes.ok({"status": "found"})) as lookup:
+            self.assertEqual(self.get(url)[0], 200)
+            lookup.assert_called_with("A - B.mp3", False)
+            with urllib.request.urlopen(url, b"", timeout=2):
+                lookup.assert_called_with("A - B.mp3", True)
+        self.assertEqual(remote.wait_commands(-1, 0)["cmds"][0]["cmd"], "lyrics-updated")
+
+    def test_resync_uses_the_active_song(self):
+        remote.push_state({"id": "A - B.mp3"})
+        url = self.base + "lyrics?id=A%20-%20B.mp3&ai=1"
+        with patch.object(routes.aisync, "enqueue", return_value=True) as enqueue:
+            with urllib.request.urlopen(url, b"", timeout=2) as response:
+                self.assertEqual(json.load(response)["ai"], "pending")
+            enqueue.assert_called_once_with("A - B.mp3")
 
     def test_state_commands_and_the_window_poll(self):
         remote.push_state({"id": "A - B.mp3", "title": "B", "playing": True, "position": 5, "duration": 100})
