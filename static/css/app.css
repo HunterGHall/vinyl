@@ -789,7 +789,7 @@ body.desktop .winbar{background:linear-gradient(to right,var(--side) var(--sidew
 .dock .play-btn svg{width:26px;height:26px}
 .dock .ctl.on,.dock .heart.on{color:var(--accent)}
 /* optical centring: these glyphs are drawn off-centre inside their 24-unit box, which shows against the round hover highlight */
-#b-lyrics svg{transform:translateY(.8px)}#b-queue svg{transform:translateY(-.8px)}#b-prev svg{transform:translateX(-.8px)}#b-next svg{transform:translateX(.8px)}
+#b-prev svg{transform:translateX(-.8px)}#b-next svg{transform:translateX(.8px)}
 .dock button:hover,.arrows button:hover{background:var(--hover)}
 button:active,.nav-link:active{opacity:.68}
 .stage,body.desktop .stage{top:var(--titlebar);bottom:var(--dockh);padding:20px var(--inset)}
