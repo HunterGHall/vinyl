@@ -186,7 +186,26 @@ const likedArt = cls => `<div class="art liked ${cls}">${ICON.heartFill}</div>`;
 
 /* ---------------------------------------------------- recommendation engine */
 
-const primaryArtist = a => (a || 'Unknown').split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)[0].trim() || 'Unknown';
+/* Splitting "A, B & C feat. D" into its artists. Some names hold a separator themselves, so those are kept whole:
+   the ones listed here, and anything like "X & The Y" or "Tyler, The Creator". */
+const WHOLE_NAMES = ['Earth, Wind & Fire', 'Simon & Garfunkel', 'Mumford & Sons', 'Hall & Oates', 'Above & Beyond', 'Chase & Status', 'Brooks & Dunn', 'Emerson, Lake & Palmer', 'Crosby, Stills & Nash', 'Kool & The Gang'];
+const WHOLE_RE = new RegExp(`(${[...WHOLE_NAMES].sort((a, b) => b.length - a.length).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'i');
+const SPLIT_RE = /\s*(?:;|,(?!\s*(?:the|jr\.?|sr\.?)\b)|&(?!\s*(?:the|his|her)\b)|\b(?:feat|ft)\b\.?|\bfeaturing\b|\s\(?with\s)\s*/i;
+function splitArtists(a) {
+  const out = [];
+  String(a || '').split(WHOLE_RE).forEach((part, i) => out.push(...(i % 2 ? [part] : part.split(SPLIT_RE))));
+  return out.map(n => n.replace(/^[\s([]+|[\s)\]]+$/g, '')).filter(Boolean);
+}
+/* Everyone on a track: the artist field, then any "(feat. X)" or "(with X)" in the title. */
+function artistsOf(t) {
+  const guests = [...String(t.title || '').matchAll(/[([](?:feat\.?|ft\.?|featuring|with)\s+([^)\]]+)[)\]]/gi)].flatMap(m => splitArtists(m[1]));
+  const seen = new Map();
+  for (const n of [...splitArtists(t.artist), ...guests]) if (!seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), n);
+  return [...seen.values()];
+}
+const joinArtists = names => names.length === 2 ? names.join(' & ') : names.join(', '); // two get "&", more get commas
+const artistText = t => joinArtists(artistsOf(t)) || 'Unknown artist';
+const primaryArtist = a => splitArtists(a)[0] || 'Unknown';
 const akey = t => primaryArtist(t.artist).toLowerCase();
 
 /* Builds (and caches per data version) the taste model:
@@ -195,12 +214,17 @@ const akey = t => primaryArtist(t.artist).toLowerCase();
      liked together, added in the same import) */
 function taste() {
   if (S.cache.taste?.ver === S.ver) return S.cache.taste;
-  const now = Date.now() / 1000, aff = new Map(), sim = new Map(), names = new Map(), byArtist = new Map();
+  const now = Date.now() / 1000, aff = new Map(), sim = new Map(), names = new Map(), byArtist = new Map(), appears = new Map();
   const bump = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
   for (const t of S.tracks) {
     const k = akey(t);
     names.set(k, primaryArtist(t.artist));
     (byArtist.get(k) || byArtist.set(k, []).get(k)).push(t);
+    for (const n of new Set([primaryArtist(t.artist), ...artistsOf(t)])) {
+      const a = n.toLowerCase();
+      if (!names.has(a)) names.set(a, n);
+      (appears.get(a) || appears.set(a, []).get(a)).push(t);
+    }
     bump(aff, k, 1.2 * Math.log1p(t.plays || 0) + (isLiked(t.id) ? 4 : 0));
   }
   for (const h of S.history) {
@@ -226,7 +250,7 @@ function taste() {
   for (let i = 0; i < byAdded.length; i++) for (let j = i + 1; j < Math.min(byAdded.length, i + 4); j++) link(akey(byAdded[i]), akey(byAdded[j]), 0.35);
   const top = [...aff.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k]) => k);
   const maxAff = Math.max(1, ...aff.values());
-  return (S.cache.taste = { ver: S.ver, aff, sim, names, byArtist, top, maxAff });
+  return (S.cache.taste = { ver: S.ver, aff, sim, names, byArtist, appears, top, maxAff });
 }
 
 const dayRng = salt => rng(hash32(new Date().toDateString() + salt));
@@ -660,7 +684,12 @@ function heartBtn(id, extra = '') {
   const on = isLiked(id);
   return `<button class="heart ${on ? 'on' : ''} ${extra}" data-act="like" data-id="${esc(id)}" title="${on ? 'Remove from Liked Songs' : 'Save to Liked Songs'}" aria-label="${on ? 'Remove from Liked Songs' : 'Save to Liked Songs'}" aria-pressed="${on}">${ICON.heart}</button>`;
 }
-const artistLink = t => `<a href="#/artist/${enc(primaryArtist(t.artist))}">${esc(t.artist || 'Unknown artist')}</a>`;
+// One link per artist, separated the same way joinArtists does it.
+const artistLink = t => {
+  const names = artistsOf(t);
+  if (!names.length) names.push('Unknown artist');
+  return names.map(n => `<a href="#/artist/${enc(n)}">${esc(n)}</a>`).join(names.length === 2 ? ' &amp; ' : ', ');
+};
 
 function renderBarTrack() {
   syncShell();
@@ -1058,7 +1087,7 @@ function card({ kind, key, art, title, sub, round = false, href = '', playKey = 
     <div class="artw">${art.replace('class="art ', `class="art ${round ? 'round ' : ''}`)}${playKey ? `<button class="go" data-act="play-card" data-play="${esc(playKey)}" aria-label="Play ${esc(title)}">${ICON.play}</button>` : ''}</div>
     <div class="t">${esc(title)}</div><div class="s">${esc(sub || '')}</div></div>`;
 }
-const trackCard = id => { const t = trackOf(id); return t ? card({ kind: 'track', key: id, art: artHTML(t), title: t.title, sub: t.artist, playKey: 'track:' + id, href: '' }) : ''; };
+const trackCard = id => { const t = trackOf(id); return t ? card({ kind: 'track', key: id, art: artHTML(t), title: t.title, sub: artistText(t), playKey: 'track:' + id, href: '' }) : ''; };
 const artistCard = k => {
   const T = taste(), ts = (T.byArtist.get(k) || []).slice().sort((a, b) => (b.plays || 0) - (a.plays || 0));
   return card({ kind: 'artist', key: k, art: artHTML(ts[0]), title: T.names.get(k) || k, sub: 'Artist', round: true, playKey: 'artist:' + k, href: `#/artist/${enc(T.names.get(k) || k)}` });
@@ -1253,7 +1282,7 @@ function sourceIds(key) {
     case 'liked': return [...S.likes.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id);
     case 'playlist': return sortIds((S.playlists.find(p => p.id === arg)?.track_ids || []).filter(id => S.by.has(id)), plSortOf(arg));
     case 'mix': { const m = mixes().find(x => String(x.n) === arg); return m ? mixIds(m) : []; }
-    case 'artist': return (taste().byArtist.get(arg) || []).slice().sort((a, b) => (b.plays || 0) - (a.plays || 0) || a.title.localeCompare(b.title)).map(t => t.id);
+    case 'artist': return (taste().appears.get(arg) || []).slice().sort((a, b) => (b.plays || 0) - (a.plays || 0) || a.title.localeCompare(b.title)).map(t => t.id);
     case 'album': return (albums().find(a => a.key === arg)?.tracks || []).slice().sort((x, y) => x.title.localeCompare(y.title)).map(t => t.id);
     case 'track': return [arg];
     case 'all': return librarySorted();
@@ -1627,7 +1656,7 @@ function renderPlaylist(id) {
     ${ids.length ? actionsHTML('playlist:' + id, { menu }) + chips + trackRows(ids, custom ? { removeFrom: id, sort: 'playlist:' + id } : { removeFrom: id }) : `<div class="actions">${menu}</div><div class="empty"><b>This playlist is empty</b>Add songs from any song's ••• menu, or pick from the recommendations below.</div>`}`;
 }
 function recRows(ids, pid) {
-  return ids.map(id => { const t = trackOf(id); return `<div class="wrow">${artHTML(t)}<div style="min-width:0"><div class="tt">${esc(t.title)}</div><div class="ta">${esc(t.artist)}</div></div><button class="add-btn" data-act="add-to-pl" data-pid="${esc(pid)}" data-id="${esc(id)}">Add</button></div>`; }).join('');
+  return ids.map(id => { const t = trackOf(id); return `<div class="wrow">${artHTML(t)}<div style="min-width:0"><div class="tt">${esc(t.title)}</div><div class="ta">${esc(artistText(t))}</div></div><button class="add-btn" data-act="add-to-pl" data-pid="${esc(pid)}" data-id="${esc(id)}">Add</button></div>`; }).join('');
 }
 
 function renderMix(n) {
@@ -1834,7 +1863,7 @@ function renderSearch() {
     top = `<div class="tr-card" data-href="#/artist/${enc(T.names.get(k))}" tabindex="0" role="link">${artHTML(t0, 'round')}<div class="t">${esc(T.names.get(k))}</div><div class="s">Artist</div><button class="go" data-act="play-card" data-play="artist:${esc(k)}" aria-label="Play">${ICON.play}</button></div>`;
   } else if (songs.length) {
     const t = songs[0];
-    top = `<div class="tr-card" data-id="${esc(t.id)}" data-act="play-one" tabindex="0">${artHTML(t)}<div class="t">${esc(t.title)}</div><div class="s">${esc(t.artist)}<span class="tag">Song</span></div><button class="go" data-act="play-one" data-id="${esc(t.id)}" aria-label="Play">${ICON.play}</button></div>`;
+    top = `<div class="tr-card" data-id="${esc(t.id)}" data-act="play-one" tabindex="0">${artHTML(t)}<div class="t">${esc(t.title)}</div><div class="s">${esc(artistText(t))}<span class="tag">Song</span></div><button class="go" data-act="play-one" data-id="${esc(t.id)}" aria-label="Play">${ICON.play}</button></div>`;
   }
   view.innerHTML = `${songs.length || artists.length || pls.length ? `<div class="top-result"><div><div class="sect-title" style="margin-top:6px">Top result</div>${top}</div>
       <div><div class="sect-title" style="margin-top:6px">Songs</div>${songs.length ? trackRows(songs.slice(0, 5).map(t => t.id), { album: false }).replace('<div class="tl-head">', '<div class="tl-head" hidden>') : '<div class="note">No matching songs in your library.</div>'}</div></div>` : `<div class="empty"><b>Nothing in your library for "${esc(q)}"</b>Try the catalog results below.</div>`}
