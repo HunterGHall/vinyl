@@ -735,10 +735,31 @@ body[data-smooth=off] .lyr{scroll-behavior:auto}
 #lyr-offset-val{min-width:74px;font-variant-numeric:tabular-nums}
 .stage-art,.stage-info{position:relative;z-index:1}
 /* the phone remote dialog */
-.modal.phone{max-width:380px;text-align:center}
-.modal.phone .qr{display:block;width:230px;height:230px;margin:14px auto 8px;border-radius:12px;background:#fff;image-rendering:pixelated}
-.qr-url{font:12px/1.4 ui-monospace,Consolas,monospace;color:var(--dim);word-break:break-all;margin:0 6px 6px}
-.modal.phone .note{min-height:1.4em;color:var(--text);font-weight:600;margin:6px 0 10px}
+.modal.phone{width:min(588px,100%);max-height:calc(100vh - 48px);overflow:auto;padding:24px;border-radius:22px}
+.phone-pair{display:grid;grid-template-columns:212px minmax(0,1fr);align-items:center;gap:24px}
+.phone .qr{width:100%;aspect-ratio:1;display:block;background:white;border-radius:14px}
+.phone h3{font-size:25px;letter-spacing:-.035em}
+#ph-status{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:13px;font-weight:500}
+#ph-status::before{content:"";width:8px;height:8px;border:1.5px solid currentColor;box-sizing:border-box;border-radius:50%}
+#ph-status.connected{color:var(--text)}
+#ph-status.connected::before{background:currentColor}
+.phone-info p{margin:16px 0;line-height:1.5}
+.phone-link{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 12px;background:var(--hover);border-radius:10px}
+#ph-url{flex:1;min-width:0;overflow-wrap:anywhere;user-select:text;font:12px/1.45 Consolas,monospace}
+.phone-link .icon-btn{flex:none;color:var(--text)}
+.phone details{margin-top:16px;color:var(--dim);font-size:13px}
+.phone summary{cursor:pointer;width:fit-content}
+.phone summary:hover{color:var(--text)}
+.phone details p{margin:8px 0 0}
+.phone .btns{padding-top:16px;border-top:1px solid var(--line);gap:8px;flex-wrap:wrap}
+.phone .btns button{height:36px;padding:0 16px}
+.phone .chip{background:var(--hover)}
+.phone .chip:hover{background:var(--selection)}
+.phone [data-c=stop]{margin-right:auto;background:transparent;padding-inline:8px}
+@media(max-width:580px){
+  .phone-pair{grid-template-columns:1fr;gap:16px}
+  .phone .qr{max-width:196px;justify-self:center}
+}
 
 /* Desktop split view. The player owns the bottom row, including in Now Playing. */
 :root{
