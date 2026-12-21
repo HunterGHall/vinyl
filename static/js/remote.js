@@ -2,7 +2,21 @@
 /* The phone remote page. It shows what Vinyl is playing on the computer, sends the buttons back to it, and - if asked -
    plays the sound itself: it streams the same song from the computer and keeps in step with the computer's position. */
 const $ = s => document.querySelector(s);
-const audio = $('#a');
+let audio = $('#a'), tail = new Audio();
+const mixer = new FadeMixer();
+let activeFade = null;
+function finishFade() {
+  activeFade = null;
+  tail.pause();
+  mixer.level(audio, 1);
+}
+function mixPhone() {
+  if (!activeFade) return;
+  const elapsed = Math.max(0, posNow());
+  if (elapsed >= activeFade.seconds) { finishFade(); return; }
+  mixer.fade(audio, true, 1, elapsed, activeFade.seconds);
+  mixer.fade(tail, false, 1, elapsed, activeFade.seconds);
+}
 const cid = (() => { let c = sessionStorage.getItem('vinyl.remote.id'); if (!c) { c = Math.random().toString(36).slice(2, 10); sessionStorage.setItem('vinyl.remote.id', c); } return c; })();
 const PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>', PAUSE = '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>';
 let st = null, got = 0, out = false, loaded = null, dragging = false, online = false, fails = 0;
@@ -44,9 +58,16 @@ function setOnline(v) { online = v; $('#dot').classList.toggle('on', v); $('#foo
 
 /* playing the sound here: follow the computer's song and position */
 function sync() {
+  if (!st?.playing || !st?.fade || !out) { if (activeFade) finishFade(); }
   if (!out || !st || !st.id) { if (!audio.paused) audio.pause(); return; }
   const want = posNow();
   if (loaded !== st.id) {
+    if (activeFade) finishFade();
+    if (st.playing && loaded === st.fade?.id && want < st.fade.seconds && !audio.paused) {
+      [audio, tail] = [tail, audio];
+      activeFade = st.fade;
+      mixPhone();
+    }
     loaded = st.id;
     audio.src = `audio/${encodeURIComponent(st.id)}`;
     audio.addEventListener('loadedmetadata', () => { try { audio.currentTime = posNow(); } catch { } }, { once: true });
@@ -61,7 +82,7 @@ function sync() {
   }
 }
 // The desktop advances the queue and handles repeat. Sending Next here can skip a song.
-audio.addEventListener('ended', () => { if (out) poll(true); });
+for (const deck of [audio, tail]) deck.addEventListener('ended', () => { if (out && deck === audio) poll(true); });
 
 function render() {
   const has = !!(st && st.id);
@@ -86,6 +107,7 @@ function render() {
   setMediaSession();
 }
 function tick() {
+  if (activeFade && (!mixer.nodes.has(audio) || posNow() >= activeFade.seconds)) mixPhone();
   if (st && st.id && !dragging) {
     followLine();
     const d = st.duration || 0, p = Math.min(posNow(), d || posNow());
@@ -116,10 +138,11 @@ $('#out').onclick = () => {
   $('#out .out-t').textContent = out ? 'Playing on this phone' : 'Play on this phone';
   $('#out .out-s').textContent = out ? 'Tap to send the sound back to the computer' : 'The sound comes from your phone instead of the computer';
   if (out) { // this tap lets the page start audio; later songs start without another tap
+    mixer.unlock();
     if (st && st.id) { loaded = st.id; audio.src = `audio/${encodeURIComponent(st.id)}`; audio.addEventListener('loadedmetadata', () => { try { audio.currentTime = posNow(); } catch { } }, { once: true }); }
     if (st?.playing) audio.play().catch(() => { });
     keepAwake();
-  } else { audio.pause(); loaded = null; }
+  } else { finishFade(); audio.pause(); loaded = null; }
 };
 
 /* the phone's own lock-screen controls */

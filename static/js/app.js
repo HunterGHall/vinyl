@@ -65,7 +65,12 @@ const S = {
   recs: lsGet('vinyl.recs', null), q: '', web: new Map(), pv: new Map(), webItems: {}, picked: new Set(), jobs: [], np: lsGet('vinyl.np', false), lyrics: lsGet('vinyl.lyrics', true),
 };
 const P = { order: [], pos: -1, ctx: [], userQ: [], shuffle: false, repeat: 'off', cur: null, recorded: false, vol: 70, label: '' };
-const audio = $('#audio');
+let audio = $('#audio'), standby = new Audio();
+function onPlaybackEvent(event, handler) {
+  for (const deck of [audio, standby]) deck.addEventListener(event, e => {
+    if (deck === audio) handler(e);
+  });
+}
 
 const trackOf = id => S.by.get(id) || S.pv.get(id);
 /* Songs you don't own are playable as 30 s previews: they live in S.pv under a "pv:" id. */
@@ -400,10 +405,102 @@ function shelves() {
 
 /* --------------------------------------------------------------- playback */
 
+const fadeMode = () => lsGet('vinyl.fadeMode', 'Off');
+const fadeQuality = () => lsGet('vinyl.fadeQuality', 'Better');
+const fadeSeconds = () => Number(lsGet('vinyl.fadeSeconds', 5));
+let prepared = null, overlap = null, promoting = false;
+
+function trackVolume(track) {
+  const gain = S.settings?.normalize_volume === false ? 0 : track?.gain_db || 0;
+  return (P.vol / 100) ** 2 * Math.min(1, 10 ** (gain / 20));
+}
+
+const mixer = new FadeMixer();
+for (const event of ['pointerdown', 'keydown']) document.addEventListener(event, () => {
+  if (fadeMode() !== 'Off' && mixer.context?.state !== 'running') mixer.unlock();
+});
+function mixVolumes() {
+  if (!overlap) { mixer.level(audio, trackVolume(P.cur)); return; }
+  mixer.fade(audio, true, trackVolume(P.cur), audio.currentTime, overlap.seconds);
+  mixer.fade(standby, false, trackVolume(overlap.track), audio.currentTime, overlap.seconds);
+}
+
+function clearTransition() {
+  prepared = null;
+  overlap = null;
+  standby.pause();
+  if (standby.hasAttribute('src')) { standby.removeAttribute('src'); standby.load(); }
+  mixVolumes();
+}
+
+function upcomingId() {
+  if (P.repeat === 'one') return null;
+  return P.userQ[0] || P.order[P.pos + 1] || (P.repeat === 'all' && P.order[0]);
+}
+
+async function chooseOverlap(plan) {
+  const edge = (id, side) => api(`/api/tracks/${enc(id)}/crossfade/${plan.quality.toLowerCase()}/${side}`);
+  try {
+    const [tail, head] = await Promise.all([edge(plan.from, 'outro'), edge(plan.to, 'intro')]);
+    if (!Number.isFinite(tail.strength) || !Number.isFinite(head.strength)) return;
+    // Give two strong passages less time to compete, and fading passages more room.
+    let length = plan.seconds * (1 - 0.65 * Math.min(tail.strength, head.strength));
+    if (head.beat && tail.beat && Math.abs(head.beat - tail.beat) < head.beat * .12) {
+      length = Math.max(head.beat, Math.round(length / head.beat) * head.beat);
+    }
+    plan.seconds = Math.min(plan.seconds, length);
+  } catch { /* Keep the fixed overlap when either profile is unavailable. */ }
+}
+
+function checkTransition() {
+  if (overlap) {
+    if (audio.currentTime >= overlap.seconds || standby.ended) { clearTransition(); pushRemote(); }
+    else if (!mixer.nodes.has(audio)) mixVolumes();
+    return;
+  }
+  if (fadeMode() === 'Off' || audio.paused || audio.seeking || !P.cur || !Number.isFinite(audio.duration)) return;
+  const left = audio.duration - audio.currentTime;
+  if (left > fadeSeconds() + 25) return;
+  const id = upcomingId(), candidate = trackOf(id);
+  if (!candidate || candidate.isPv || id === P.cur.id) { if (prepared) clearTransition(); return; }
+  if (!prepared || prepared.to !== id || prepared.from !== P.cur.id) {
+    clearTransition();
+    prepared = { from: P.cur.id, to: id, quality: fadeQuality(), seconds: fadeSeconds() };
+    mixer.level(standby, 0);
+    standby.preload = 'auto';
+    standby.src = `/audio/${enc(id)}`;
+    if (fadeMode() === 'Smart') chooseOverlap(prepared);
+  }
+  if (prepared.starting || standby.readyState < 3 || left < .15 ||
+      left > Math.min(prepared.seconds, audio.duration / 3, standby.duration / 3)) return;
+  const plan = prepared, incoming = standby;
+  plan.starting = true;
+  incoming.play().then(() => {
+    if (prepared !== plan) return;
+    if (audio.paused || audio.seeking || upcomingId() !== id) { clearTransition(); return; }
+    overlap = { track: P.cur, seconds: Math.max(.1, audio.duration - audio.currentTime),
+      start: audio.currentTime };
+    standby = audio;
+    audio = incoming;
+    prepared = null;
+    promoting = true;
+    try { next(true); } finally { promoting = false; }
+    scheduleTransitions(); pushRemote();
+  }).catch(() => { /* Leave ordinary end-of-track advancement in control. */ });
+}
+
+onPlaybackEvent('seeking', () => { if (prepared || overlap) { clearTransition(); pushRemote(); } });
+onPlaybackEvent('pause', () => { if (prepared || overlap) clearTransition(); });
+let fadeTimer;
+function scheduleTransitions() {
+  clearInterval(fadeTimer);
+  if (fadeMode() !== 'Off' && !audio.paused) fadeTimer = setInterval(checkTransition, 50);
+}
+onPlaybackEvent('play', scheduleTransitions);
+onPlaybackEvent('pause', () => clearInterval(fadeTimer));
+
 function applyVolume() {
-  let v = (P.vol / 100) ** 2;
-  if (S.settings?.normalize_volume !== false && P.cur && P.cur.gain_db != null) v *= Math.min(1, 10 ** (P.cur.gain_db / 20));
-  audio.volume = Math.max(0, Math.min(1, v));
+  mixVolumes();
   const slider = $('#vol'), mute = $('#b-mute'), level = P.vol + '%';
   slider.value = P.vol;
   slider.style.setProperty('--p', level);
@@ -482,6 +579,7 @@ document.addEventListener('wheel', e => {
 }, { passive: false });
 function loadTrack(id, autoplay, resumeAt = 0) {
   const t = trackOf(id); if (!t) return;
+  if (!promoting) clearTransition();
   P.cur = t; P.recorded = !!t.isPv;
   (record() === 'real' ? RealVinyl : AsciiVinyl).setCover(t.cover);
   lsSet('vinyl.cover', t.cover || null);
@@ -496,7 +594,7 @@ function loadTrack(id, autoplay, resumeAt = 0) {
     });
     return;
   }
-  audio.src = `/audio/${enc(t.id)}`;
+  if (!promoting) audio.src = `/audio/${enc(t.id)}`;
   applyVolume();
   if (resumeAt) audio.addEventListener('loadedmetadata', () => { audio.currentTime = resumeAt; }, { once: true });
   if (autoplay) audio.play().catch(() => { });
@@ -549,12 +647,12 @@ function syncControls() {
   $('#b-lyrics').classList.toggle('on', S.np && S.lyrics);
 }
 
-audio.addEventListener('play', () => { try { navigator.mediaSession.playbackState = 'playing'; } catch { /* unsupported */ } document.body.classList.add('playing'); document.body.classList.remove('paused'); $('#b-play').innerHTML = ICON.pause; $('#b-play').title = 'Pause'; });
-audio.addEventListener('pause', () => { try { navigator.mediaSession.playbackState = 'paused'; } catch { /* unsupported */ } document.body.classList.remove('playing'); document.body.classList.add('paused'); $('#b-play').innerHTML = ICON.play; $('#b-play').title = 'Play'; });
-audio.addEventListener('ended', () => next(true));
-audio.addEventListener('error', () => { if (P.cur) { toast(`Couldn't play ${P.cur.title}`); setTimeout(() => next(true), 600); } });
+onPlaybackEvent('play', () => { try { navigator.mediaSession.playbackState = 'playing'; } catch { /* unsupported */ } document.body.classList.add('playing'); document.body.classList.remove('paused'); $('#b-play').innerHTML = ICON.pause; $('#b-play').title = 'Pause'; });
+onPlaybackEvent('pause', () => { try { navigator.mediaSession.playbackState = 'paused'; } catch { /* unsupported */ } document.body.classList.remove('playing'); document.body.classList.add('paused'); $('#b-play').innerHTML = ICON.play; $('#b-play').title = 'Play'; });
+onPlaybackEvent('ended', () => next(true));
+onPlaybackEvent('error', () => { if (P.cur) { toast(`Couldn't play ${P.cur.title}`); setTimeout(() => next(true), 600); } });
 let seeking = false;
-audio.addEventListener('timeupdate', () => {
+onPlaybackEvent('timeupdate', () => {
   const d = audio.duration || P.cur?.duration || 0, c = audio.currentTime;
   $('#t-cur').textContent = fmt(c); $('#t-dur').textContent = fmt(d);
   if (!seeking && d) { const p = c / d * 1000; $('#seek').value = p; $('#seek').style.setProperty('--p', p / 10 + '%'); }
@@ -625,7 +723,7 @@ function applyRemote(s) {
   remote.on = !!s.enabled; remote.phones = s.phones || 0;
   $('#b-phone')?.classList.toggle('on', remote.on);
   const out = remote.on && !!s.output;
-  if (out !== remote.output) { remote.output = out; audio.muted = out; if (out) toast('Playing on your phone'); }
+  if (out !== remote.output) { remote.output = out; audio.muted = standby.muted = out; if (out) toast('Playing on your phone'); }
   if (remote.on && !remote.loop) remoteLoop();
 }
 function pushRemote() {
@@ -635,13 +733,14 @@ function pushRemote() {
     const t = P.cur;
     const body = t && !t.isPv ? {
       id: t.id, title: t.title, artist: t.artist, album: t.album || '', cover: t.cover || '', duration: audio.duration || t.duration || 0,
+      fade: overlap && { id: overlap.track.id, start: overlap.start, seconds: overlap.seconds },
       position: audio.currentTime || 0, lyricOffset: lyricOffset(), playing: !audio.paused, shuffle: P.shuffle, repeat: P.repeat,
       queue: [...P.userQ, ...P.order.slice(P.pos + 1)].slice(0, 25).map(trackOf).filter(Boolean).map(x => ({ id: x.id, title: x.title, artist: x.artist, cover: x.cover || '' })),
     } : {};
     try { applyRemote(await api('/api/remote/state', { method: 'POST', body })); } catch { /* the server is gone */ }
   }, 12);
 }
-['play', 'pause', 'seeked', 'loadedmetadata'].forEach(ev => audio.addEventListener(ev, pushRemote));
+['play', 'pause', 'seeked', 'loadedmetadata'].forEach(ev => onPlaybackEvent(ev, pushRemote));
 setInterval(pushRemote, 4000); // also keeps the phone's idea of the position honest
 function jumpTo(id) {
   const q = P.userQ.indexOf(id);
@@ -772,7 +871,7 @@ function pushOverlay() {
     api('/api/media/state', { method: 'POST', body: { title: t.title, artist: t.artist, album: t.album || '', cover: t.cover ? new URL(t.cover, location.origin).href : '', playing: !audio.paused, position: audio.currentTime || 0, duration: audio.duration || t.duration || 0 } }).catch(() => { });
   }, 150);
 }
-['play', 'pause', 'seeked', 'loadedmetadata'].forEach(ev => audio.addEventListener(ev, pushOverlay));
+['play', 'pause', 'seeked', 'loadedmetadata'].forEach(ev => onPlaybackEvent(ev, pushOverlay));
 function mediaSession() {
   pushOverlay();
   if (!('mediaSession' in navigator) || !P.cur) return;
@@ -1643,6 +1742,18 @@ function selectSettingsGroup(group) {
   $$('.set-nav button').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.val === group)));
 }
 
+const fadeNotes = {
+  Fast: 'Compare volume at the start and end of each song.',
+  Better: 'Sample longer passages to follow gradual fades.',
+  Best: 'Also check for a shared beat before choosing the overlap.',
+  Ultra: 'Check a longer passage with finer beat timing.'
+};
+function fadeSetting(title, note, key, values, current) {
+  return `<div class="set-row"><div><b>${title}</b><div class="note">${note}</div></div><div class="seg" role="group" aria-label="${title}">${values.map(value =>
+    `<button class="${value === current ? 'on' : ''}" aria-pressed="${value === current}" data-act="fade-setting" data-pref-key="${key}" data-val="${value}">${value}${key === 'fadeSeconds' ? ' s' : ''}</button>`
+  ).join('')}</div></div>`;
+}
+
 function renderSettings() {
   $('#view').innerHTML = `<h1 class="big">Settings</h1>
     <div class="set-grid">
@@ -1656,6 +1767,9 @@ function renderSettings() {
       <div class="set-row"><div><b>Smooth scrolling</b><div class="note">Scroll smoothly through pages, songs and lyrics.</div></div><label class="switch"><input type="checkbox" data-pref-flag="smooth" aria-label="Smooth scrolling" ${smoothOn() ? 'checked' : ''}><span></span></label></div>
     </section>
     <section class="set-card"><header><span class="set-ic">${SET_ICON.sound}</span><h2>Playback</h2></header>
+      ${fadeSetting('Crossfade', 'Overlap the end of one song with the next.', 'fadeMode', ['Off', 'Fixed', 'Smart'], fadeMode())}
+      ${fadeMode() !== 'Off' ? fadeSetting(fadeMode() === 'Smart' ? 'Maximum overlap' : 'Overlap', 'Length of the transition between songs.', 'fadeSeconds', [3, 5, 8, 12], fadeSeconds()) : ''}
+      ${fadeMode() === 'Smart' ? fadeSetting('Analysis quality', fadeNotes[fadeQuality()], 'fadeQuality', Object.keys(fadeNotes), fadeQuality()) : ''}
       <div class="set-row"><div><b>Volume levelling</b><div class="note">Turns loud songs down so everything plays at a similar volume.</div></div><label class="switch"><input type="checkbox" data-setting="normalize_volume" aria-label="Volume levelling" ${S.settings?.normalize_volume !== false ? 'checked' : ''}><span></span></label></div>
     </section>
     <section class="set-card"><header><span class="set-ic">${SET_ICON.update}</span><h2>Updates</h2></header>
@@ -3141,6 +3255,9 @@ document.addEventListener('click', async e => {
         try { const r = await api('/api/aisync/words', { method: 'POST' }); toast(`Timing ${plural(r.queued, 'song')}…`); } catch (e) { toast(e.message); }
         refreshAiSync(); return;
       }
+      case 'fade-setting':
+        lsSet('vinyl.' + d.prefKey, d.val);
+        clearTransition(); scheduleTransitions(); pushRemote(); renderSettings(); return;
       case 'settings-group': selectSettingsGroup(d.val); return;
       case 'set-pref': lsSet('vinyl.' + d.prefKey, d.val); syncRecord(); if (route.name === 'settings') renderSettings(); return;
       case 'add-album': { const items = (S.albumMore || []).filter(i => !owned(i)); toast(`Adding ${plural(items.length, 'song')}…`); autoAddNews(items, null).then(() => { if (route.name === 'album') renderRoute(true); }); return; }
@@ -3308,7 +3425,7 @@ function syncShell() {
   if (msg === shellSent) return;
   shellSent = msg; window.ipc.postMessage(msg);
 }
-['play', 'pause', 'ended', 'emptied'].forEach(ev => audio.addEventListener(ev, syncShell));
+['play', 'pause', 'ended', 'emptied'].forEach(ev => onPlaybackEvent(ev, syncShell));
 const cycleRepeat = () => { P.repeat = { off: 'all', all: 'one', one: 'off' }[P.repeat]; syncControls(); saveStateSoon(); };
 const mediaKey = k => {
   if (k === 'like') { if (P.cur && !P.cur.isPv) toggleLike(P.cur.id); }

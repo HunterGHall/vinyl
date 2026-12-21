@@ -15,7 +15,7 @@ from .. import library
 from ..base import qr, store, util
 from ..base.store import lock, paths
 from ..library import importer, tools
-from ..music import aisync, discover, download, lyrics
+from ..music import aisync, crossfade, discover, download, lyrics
 from ..system import deps, discord, mediakeys, opener, remote, smtc, update
 
 MAX_BODY = 10_000_000
@@ -555,6 +555,11 @@ def route(req: Request) -> Response:
             })
         case ("PATCH", ["api", "tracks", track_id, "meta"]):
             return edit_track_meta(track_id, req.obj())
+        case ("GET", ["api", "tracks", track_id, "crossfade", level, side]):
+            if level not in crossfade.LEVELS or side not in ("intro", "outro"):
+                return err(400, "Unknown crossfade profile")
+            file = library.safe_track_path(track_id)
+            return ok(crossfade.profile(file, level, side)) if file and file.is_file() else not_found()
         case ("GET", ["api", "tracks", track_id, "loudness"]):
             file = library.safe_track_path(track_id)
             return ok({"gain_db": library.ensure_loudness(file)}) if file and file.is_file() else not_found()
@@ -892,7 +897,7 @@ def make_server(port: int) -> Server:
 
 # ---------------- the phone remote ----------------
 
-REMOTE_FILES = {"remote.js": "js/remote.js", "remote.css": "css/remote.css", "icon.png": "favicon.png"}
+REMOTE_FILES = {"fade-mixer.js": "js/fade-mixer.js", "remote.js": "js/remote.js", "remote.css": "css/remote.css", "icon.png": "favicon.png"}
 
 
 def remote_route(req: Request) -> Response:
