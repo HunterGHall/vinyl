@@ -10,12 +10,13 @@ function finishFade() {
   tail.pause();
   mixer.level(audio, 1);
 }
+// How far into the fade we are: what the computer said, plus the time since.
+const fadeAt = f => f.elapsed + Math.max(0, posNow() - f.at);
 function mixPhone() {
   if (!activeFade) return;
-  const elapsed = Math.max(0, posNow());
+  const elapsed = fadeAt(activeFade);
   if (elapsed >= activeFade.seconds) { finishFade(); return; }
-  mixer.fade(audio, true, 1, elapsed, activeFade.seconds);
-  mixer.fade(tail, false, 1, elapsed, activeFade.seconds);
+  mixer.fade(audio, tail, 1, 1, elapsed, activeFade.seconds, !!st?.playing);
 }
 const cid = (() => { let c = sessionStorage.getItem('vinyl.remote.id'); if (!c) { c = Math.random().toString(36).slice(2, 10); sessionStorage.setItem('vinyl.remote.id', c); } return c; })();
 const PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>', PAUSE = '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>';
@@ -57,28 +58,39 @@ async function poll(immediate = false) {
 function setOnline(v) { online = v; $('#dot').classList.toggle('on', v); $('#foot').textContent = v ? '' : 'Lost the computer. Check that both are on the same Wi-Fi.'; }
 
 /* playing the sound here: follow the computer's song and position */
-function sync() {
-  if (!st?.playing || !st?.fade || !out) { if (activeFade) finishFade(); }
-  if (!out || !st || !st.id) { if (!audio.paused) audio.pause(); return; }
-  const want = posNow();
-  if (loaded !== st.id) {
-    if (activeFade) finishFade();
-    if (st.playing && loaded === st.fade?.id && want < st.fade.seconds && !audio.paused) {
-      [audio, tail] = [tail, audio];
-      activeFade = st.fade;
-      mixPhone();
-    }
-    loaded = st.id;
-    audio.src = `audio/${encodeURIComponent(st.id)}`;
-    audio.addEventListener('loadedmetadata', () => { try { audio.currentTime = posNow(); } catch { } }, { once: true });
-  }
+function load(deck, id, want) {
+  deck.dataset.id = id;
+  deck.src = `audio/${encodeURIComponent(id)}`;
+  deck.addEventListener('loadedmetadata', () => { try { deck.currentTime = want(); } catch { } }, { once: true });
+}
+function follow(deck, want) {
   if (st.playing) {
-    if (audio.ended && want >= audio.duration - 0.35) return;
-    if (audio.paused) audio.play().catch(() => { });
-    if (audio.readyState >= 2 && Math.abs(audio.currentTime - want) > 0.35) audio.currentTime = want;
+    if (deck.ended && want >= deck.duration - 0.35) return;
+    if (deck.paused) deck.play().catch(() => { });
+    if (deck.readyState >= 2 && Math.abs(deck.currentTime - want) > 0.35) deck.currentTime = want;
   } else {
-    if (!audio.paused) audio.pause();
-    if (audio.readyState >= 2 && Math.abs(audio.currentTime - want) > 0.5) audio.currentTime = want;
+    if (!deck.paused) deck.pause();
+    if (deck.readyState >= 2 && Math.abs(deck.currentTime - want) > 0.5) deck.currentTime = want;
+  }
+}
+function sync() {
+  if (!out || !st || !st.id) { if (activeFade) finishFade(); if (!audio.paused) audio.pause(); return; }
+  // Mid-fade the phone plays both songs, whichever of them the computer is showing - so it can also join halfway.
+  const f = st.fade && fadeAt(st.fade) < st.fade.seconds ? st.fade : null;
+  if (!f && activeFade) finishFade();
+  const id = f ? f.to : st.id, want = f ? () => fadeAt(f) : posNow;
+  if (loaded !== id) {
+    if (f && loaded === f.from) [audio, tail] = [tail, audio]; // the old song carries on undisturbed
+    loaded = id;
+    load(audio, id, want);
+  }
+  follow(audio, want());
+  if (f) {
+    const old = () => f.start + fadeAt(f);
+    activeFade = f;
+    if (tail.dataset.id !== f.from) load(tail, f.from, old);
+    follow(tail, old());
+    mixPhone();
   }
 }
 // The desktop advances the queue and handles repeat. Sending Next here can skip a song.
@@ -107,7 +119,7 @@ function render() {
   setMediaSession();
 }
 function tick() {
-  if (activeFade && (!mixer.nodes.has(audio) || posNow() >= activeFade.seconds)) mixPhone();
+  if (activeFade && (!mixer.nodes.has(audio) || fadeAt(activeFade) >= activeFade.seconds)) mixPhone();
   if (st && st.id && !dragging) {
     followLine();
     const d = st.duration || 0, p = Math.min(posNow(), d || posNow());
@@ -139,8 +151,13 @@ $('#out').onclick = () => {
   $('#out .out-s').textContent = out ? 'Tap to send the sound back to the computer' : 'The sound comes from your phone instead of the computer';
   if (out) { // this tap lets the page start audio; later songs start without another tap
     mixer.unlock();
-    if (st && st.id) { loaded = st.id; audio.src = `audio/${encodeURIComponent(st.id)}`; audio.addEventListener('loadedmetadata', () => { try { audio.currentTime = posNow(); } catch { } }, { once: true }); }
-    if (st?.playing) audio.play().catch(() => { });
+    if (st?.id && !st.fade) { // some phones only let a player start from a tap: wake the spare one too
+      load(tail, st.id, posNow);
+      tail.muted = true;
+      tail.play().then(() => { if (!activeFade) tail.pause(); tail.muted = false; }).catch(() => { tail.muted = false; });
+    }
+    loaded = null;
+    sync();
     keepAwake();
   } else { finishFade(); audio.pause(); loaded = null; }
 };

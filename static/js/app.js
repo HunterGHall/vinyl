@@ -419,10 +419,22 @@ const mixer = new FadeMixer();
 for (const event of ['pointerdown', 'keydown']) document.addEventListener(event, () => {
   if (fadeMode() !== 'Off' && mixer.context?.state !== 'running') mixer.unlock();
 });
+/* During a fade the next song starts on the spare deck. Halfway through, when it has become the louder one,
+   the decks swap and it becomes the current song (title, lyrics, queue and all). */
+const fadeDecks = () => overlap.swapped ? [audio, standby] : [standby, audio]; // [incoming, outgoing]
 function mixVolumes() {
   if (!overlap) { mixer.level(audio, trackVolume(P.cur)); return; }
-  mixer.fade(audio, true, trackVolume(P.cur), audio.currentTime, overlap.seconds);
-  mixer.fade(standby, false, trackVolume(overlap.track), audio.currentTime, overlap.seconds);
+  const [incoming, outgoing] = fadeDecks();
+  mixer.fade(incoming, outgoing, trackVolume(trackOf(overlap.to)), trackVolume(trackOf(overlap.from)), incoming.currentTime, overlap.seconds, !audio.paused);
+}
+function swapDecks() {
+  const incoming = standby;
+  standby = audio;
+  audio = incoming;
+  overlap.swapped = true;
+  promoting = true;
+  try { next(true); } finally { promoting = false; }
+  scheduleTransitions(); pushRemote();
 }
 
 function clearTransition() {
@@ -454,8 +466,15 @@ async function chooseOverlap(plan) {
 
 function checkTransition() {
   if (overlap) {
-    if (audio.currentTime >= overlap.seconds || standby.ended) { clearTransition(); pushRemote(); }
-    else if (!mixer.nodes.has(audio)) mixVolumes();
+    if (audio.paused) return;
+    if (!overlap.swapped) {
+      if (upcomingId() !== overlap.to) { clearTransition(); pushRemote(); return; } // the queue changed
+      if (standby.currentTime >= overlap.seconds / 2) swapDecks();
+    }
+    if (!overlap) return;
+    const [incoming, outgoing] = fadeDecks();
+    if (incoming.currentTime >= overlap.seconds || (overlap.swapped && outgoing.ended)) { clearTransition(); pushRemote(); }
+    else if (!mixer.nodes.has(incoming)) mixVolumes();
     return;
   }
   if (fadeMode() === 'Off' || audio.paused || audio.seeking || !P.cur || !Number.isFinite(audio.duration)) return;
@@ -478,19 +497,22 @@ function checkTransition() {
   incoming.play().then(() => {
     if (prepared !== plan) return;
     if (audio.paused || audio.seeking || upcomingId() !== id) { clearTransition(); return; }
-    overlap = { track: P.cur, seconds: Math.max(.1, audio.duration - audio.currentTime),
-      start: audio.currentTime };
-    standby = audio;
-    audio = incoming;
+    overlap = { from: plan.from, to: id, seconds: Math.max(.1, audio.duration - audio.currentTime),
+      start: audio.currentTime, swapped: false };
     prepared = null;
-    promoting = true;
-    try { next(true); } finally { promoting = false; }
-    scheduleTransitions(); pushRemote();
+    mixVolumes(); pushRemote();
   }).catch(() => { /* Leave ordinary end-of-track advancement in control. */ });
 }
 
 onPlaybackEvent('seeking', () => { if (prepared || overlap) { clearTransition(); pushRemote(); } });
-onPlaybackEvent('pause', () => { if (prepared || overlap) clearTransition(); });
+/* Pausing holds both songs where they are in the fade; playing carries on from there. (A song also "pauses"
+   when it runs out, which must not stop the one fading in.) */
+onPlaybackEvent('pause', () => { if (overlap && !audio.ended) { standby.pause(); mixVolumes(); } });
+onPlaybackEvent('play', () => {
+  if (!overlap) return;
+  if (!standby.ended) standby.play().catch(() => { });
+  mixVolumes();
+});
 let fadeTimer;
 function scheduleTransitions() {
   clearInterval(fadeTimer);
@@ -649,7 +671,7 @@ function syncControls() {
 
 onPlaybackEvent('play', () => { try { navigator.mediaSession.playbackState = 'playing'; } catch { /* unsupported */ } document.body.classList.add('playing'); document.body.classList.remove('paused'); $('#b-play').innerHTML = ICON.pause; $('#b-play').title = 'Pause'; });
 onPlaybackEvent('pause', () => { try { navigator.mediaSession.playbackState = 'paused'; } catch { /* unsupported */ } document.body.classList.remove('playing'); document.body.classList.add('paused'); $('#b-play').innerHTML = ICON.play; $('#b-play').title = 'Play'; });
-onPlaybackEvent('ended', () => next(true));
+onPlaybackEvent('ended', () => { if (overlap && !overlap.swapped) swapDecks(); else next(true); });
 onPlaybackEvent('error', () => { if (P.cur) { toast(`Couldn't play ${P.cur.title}`); setTimeout(() => next(true), 600); } });
 let seeking = false;
 onPlaybackEvent('timeupdate', () => {
@@ -733,7 +755,7 @@ function pushRemote() {
     const t = P.cur;
     const body = t && !t.isPv ? {
       id: t.id, title: t.title, artist: t.artist, album: t.album || '', cover: t.cover || '', duration: audio.duration || t.duration || 0,
-      fade: overlap && { id: overlap.track.id, start: overlap.start, seconds: overlap.seconds },
+      fade: overlap && { from: overlap.from, to: overlap.to, start: overlap.start, seconds: overlap.seconds, elapsed: fadeDecks()[0].currentTime, at: audio.currentTime || 0 },
       position: audio.currentTime || 0, lyricOffset: lyricOffset(), playing: !audio.paused, shuffle: P.shuffle, repeat: P.repeat,
       queue: [...P.userQ, ...P.order.slice(P.pos + 1)].slice(0, 25).map(trackOf).filter(Boolean).map(x => ({ id: x.id, title: x.title, artist: x.artist, cover: x.cover || '' })),
     } : {};

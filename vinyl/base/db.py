@@ -35,6 +35,18 @@ CREATE TABLE IF NOT EXISTS loudness (
     peak     REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS crossfade (
+    track_id TEXT NOT NULL,
+    level    TEXT NOT NULL,
+    side     TEXT NOT NULL,
+    mtime    INTEGER NOT NULL,
+    size     INTEGER NOT NULL,
+    version  INTEGER NOT NULL,
+    strength REAL NOT NULL,
+    beat     REAL NOT NULL,
+    PRIMARY KEY (track_id, level, side)
+);
+
 CREATE TABLE IF NOT EXISTS meta (
     track_id      TEXT PRIMARY KEY,
     title         TEXT,

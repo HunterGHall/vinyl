@@ -24,15 +24,22 @@ class FadeMixer {
       deck.volume = 1;
     } else deck.volume = value;
   }
-  fade(deck, incoming, volume, elapsed, duration) {
-    const node = this.node(deck);
-    const fraction = Math.min(1, elapsed / duration);
-    const curve = t => volume * (incoming ? Math.sin(t * Math.PI / 2) : Math.cos(t * Math.PI / 2));
-    if (!node || fraction >= 1) { this.level(deck, curve(fraction)); return; }
-    const now = this.context.currentTime;
-    node.gain.cancelScheduledValues(now);
-    const values = Float32Array.from({length: 64}, (_, i) => curve(fraction + (1 - fraction) * i / 63));
-    node.gain.setValueCurveAtTime(values, now, duration - elapsed);
-    deck.volume = 1;
+  /* Equal-power crossfade of two decks. Where the two would add up to more than full volume (which can clip),
+     both are turned down by just enough. `running` false holds the levels where they are (paused). */
+  fade(incoming, outgoing, inVolume, outVolume, elapsed, duration, running = true) {
+    const at = t => {
+      const a = inVolume * Math.sin(t * Math.PI / 2), b = outVolume * Math.cos(t * Math.PI / 2);
+      const room = Math.min(1, 1 / (a + b || 1));
+      return [a * room, b * room];
+    };
+    const fraction = Math.max(0, Math.min(1, elapsed / duration)), decks = [incoming, outgoing];
+    decks.forEach((deck, side) => {
+      const node = this.node(deck);
+      if (!node || !running || fraction >= 1) { this.level(deck, at(fraction)[side]); return; }
+      const now = this.context.currentTime;
+      node.gain.cancelScheduledValues(now);
+      node.gain.setValueCurveAtTime(Float32Array.from({ length: 64 }, (_, i) => at(fraction + (1 - fraction) * i / 63)[side]), now, duration - elapsed);
+      deck.volume = 1;
+    });
   }
 }

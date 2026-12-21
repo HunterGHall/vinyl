@@ -626,6 +626,11 @@ _current = None
 _running = False
 
 
+def busy() -> bool:
+    """True while lyrics are being timed (other heavy work waits its turn)."""
+    return _running
+
+
 def enqueue(track_id: str) -> bool:
     """Times one song in the background. False when AI sync is off."""
     global _running
