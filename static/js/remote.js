@@ -15,14 +15,30 @@ function send(cmd, extra = {}) {
   fetch('cmd', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cmd, ...extra }) }).catch(() => { });
 }
 
-async function poll() {
+let request, nextPoll;
+async function poll(immediate = false) {
+  clearTimeout(nextPoll);
+  request?.abort();
+  const controller = request = new AbortController();
+  const started = performance.now();
+  const version = immediate || fails ? -1 : st?.revision ?? -1;
+  const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const r = await fetch(`state?c=${cid}&out=${out ? 1 : 0}`, { cache: 'no-store' });
+    const r = await fetch(`state?c=${cid}&out=${out ? 1 : 0}&v=${version}`, { cache: 'no-store', signal: controller.signal });
     if (!r.ok) throw new Error(r.status);
-    st = await r.json(); got = performance.now(); fails = 0;
-    setOnline(true); sync(); render();
-  } catch { if (++fails >= 2) setOnline(false); }
-  setTimeout(poll, document.hidden ? 3000 : 1000);
+    const data = await r.json();
+    if (controller !== request) return;
+    const now = performance.now();
+    // Only compensate for transit, not time spent waiting for a playback change.
+    got = now - Math.min(250, Math.max(0, now - started - (data.waited || 0) * 1000) / 2);
+    const changed = data.revision !== st?.revision;
+    st = data; fails = 0;
+    const reconnect = !online;
+    setOnline(true); sync();
+    if (changed || immediate || reconnect) render();
+  } catch { if (controller === request && ++fails >= 2) setOnline(false); }
+  finally { clearTimeout(timeout); }
+  if (controller === request) nextPoll = setTimeout(poll, fails ? 1000 : st?.revision == null ? 1000 : 0);
 }
 function setOnline(v) { online = v; $('#dot').classList.toggle('on', v); $('#foot').textContent = v ? '' : 'Lost the computer. Check that both are on the same Wi-Fi.'; }
 
@@ -33,27 +49,27 @@ function sync() {
   if (loaded !== st.id) {
     loaded = st.id;
     audio.src = `audio/${encodeURIComponent(st.id)}`;
-    audio.addEventListener('loadedmetadata', () => { try { audio.currentTime = posNow() + 0.2; } catch { } }, { once: true });
+    audio.addEventListener('loadedmetadata', () => { try { audio.currentTime = posNow(); } catch { } }, { once: true });
   }
   if (st.playing) {
+    if (audio.ended && want >= audio.duration - 0.35) return;
     if (audio.paused) audio.play().catch(() => { });
-    if (audio.readyState >= 2 && Math.abs(audio.currentTime - want) > 0.8) audio.currentTime = want;
+    if (audio.readyState >= 2 && Math.abs(audio.currentTime - want) > 0.35) audio.currentTime = want;
   } else {
     if (!audio.paused) audio.pause();
     if (audio.readyState >= 2 && Math.abs(audio.currentTime - want) > 0.5) audio.currentTime = want;
   }
 }
-audio.addEventListener('ended', () => {
-  if (!out) return;
-  send('next'); // the computer moves on too; this just avoids a gap if the page is asleep
-  const n = st?.queue?.[0];
-  if (n && st.repeat !== 'one') { loaded = n.id; audio.src = `audio/${encodeURIComponent(n.id)}`; audio.play().catch(() => { }); }
-});
+// The desktop advances the queue and handles repeat. Sending Next here can skip a song.
+audio.addEventListener('ended', () => { if (out) poll(true); });
 
 function render() {
   const has = !!(st && st.id);
   $('#empty').hidden = has; $('#deck').hidden = !has; $('#upnext').hidden = !(st?.queue?.length);
-  if (!has) return;
+  if (!has) {
+    clearTimeout(retryLyrics); lyricRequest++; lyricId = null;
+    return;
+  }
   $('#title').textContent = st.title || ''; $('#artist').textContent = st.artist || '';
   const cu = coverUrl(st.cover);
   if ($('#art-img').dataset.u !== cu) { $('#art-img').dataset.u = cu; $('#art-img').style.backgroundImage = cu ? `url("${cu}")` : ''; }
@@ -66,10 +82,12 @@ function render() {
     q.innerHTML = (st.queue || []).map(x => `<li data-id="${encodeURIComponent(x.id)}"><div class="c" style="background-image:url('${coverUrl(x.cover)}')"></div><div class="t"><b></b><span></span></div></li>`).join('');
     [...q.children].forEach((li, i) => { li.querySelector('b').textContent = st.queue[i].title || ''; li.querySelector('span').textContent = st.queue[i].artist || ''; });
   }
+  if (!$('#words').hidden && lyricId !== st.id) loadWords();
   setMediaSession();
 }
 function tick() {
   if (st && st.id && !dragging) {
+    followLine();
     const d = st.duration || 0, p = Math.min(posNow(), d || posNow());
     $('#seek').value = d ? p / d * 1000 : 0; $('#seek').style.setProperty('--p', (d ? p / d * 100 : 0) + '%');
     $('#t-cur').textContent = fmt(p); $('#t-dur').textContent = fmt(d);
@@ -78,7 +96,11 @@ function tick() {
 }
 
 /* buttons */
-$('#play').onclick = () => { if (st) { st.playing = !st.playing; st.position = posNow(); got = performance.now(); render(); } send('toggle'); if (out && audio.paused) audio.play().catch(() => { }); };
+$('#play').onclick = () => {
+  if (!st) return;
+  st.position = posNow(); got = performance.now(); st.playing = !st.playing;
+  sync(); render(); send(st.playing ? 'play' : 'pause');
+};
 $('#next').onclick = () => send('next');
 $('#prev').onclick = () => send('prev');
 $('#shuffle').onclick = () => send('shuffle');
@@ -88,12 +110,14 @@ $('#seek').addEventListener('change', e => { const to = e.target.value / 1000 * 
 $('#queue').addEventListener('click', e => { const li = e.target.closest('li'); if (li) send('jump', { id: decodeURIComponent(li.dataset.id) }); });
 $('#out').onclick = () => {
   out = !out;
+  $('#align').hidden = !out;
+  poll(true);
   $('#out').classList.toggle('on', out);
   $('#out .out-t').textContent = out ? 'Playing on this phone' : 'Play on this phone';
   $('#out .out-s').textContent = out ? 'Tap to send the sound back to the computer' : 'The sound comes from your phone instead of the computer';
   if (out) { // this tap lets the page start audio; later songs start without another tap
-    if (st && st.id) { loaded = st.id; audio.src = `audio/${encodeURIComponent(st.id)}`; audio.addEventListener('loadedmetadata', () => { try { audio.currentTime = posNow() + 0.2; } catch { } }, { once: true }); }
-    audio.play().catch(() => { });
+    if (st && st.id) { loaded = st.id; audio.src = `audio/${encodeURIComponent(st.id)}`; audio.addEventListener('loadedmetadata', () => { try { audio.currentTime = posNow(); } catch { } }, { once: true }); }
+    if (st?.playing) audio.play().catch(() => { });
     keepAwake();
   } else { audio.pause(); loaded = null; }
 };
@@ -112,6 +136,139 @@ if ('mediaSession' in navigator) {
 }
 let wake = null;
 async function keepAwake() { try { if (out && 'wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); } catch { } }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && out) keepAwake(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { poll(true); if (out) keepAwake(); } });
 
+
+/* Load the catalog only when browsing. Song taps keep the selected playlist as the queue. */
+const sheet = $('#library');
+let library, playlist, tab = 'songs', libraryRequest = 0;
+function showLibrary() {
+  const box = $('#results'), query = $('#find').value.trim().toLowerCase();
+  $('#tabs').hidden = !!playlist;
+  $('#back').hidden = !playlist;
+  $('#heading').textContent = playlist?.name || 'Library';
+  for (const key of ['songs', 'lists']) $('#' + key).setAttribute('aria-pressed', String(tab === key));
+  box.replaceChildren(); box.scrollTop = 0;
+  if (!library) { box.textContent = 'Loading...'; return; }
+  const lists = tab === 'lists' && !playlist;
+  const items = lists ? library.playlists : playlist ? playlist.track_ids.map(id => library.byId.get(id)).filter(Boolean) : library.tracks;
+  const rows = document.createDocumentFragment();
+  for (const item of items) {
+    const name = lists ? item.name : item.title;
+    const sub = lists ? String(item.track_ids.length) + (item.track_ids.length === 1 ? ' song' : ' songs') : [item.artist, item.album].filter(Boolean).join(' · ');
+    if (query && ![name, sub].join(' ').toLowerCase().includes(query)) continue;
+    const button = document.createElement('button'), label = document.createElement('span');
+    const title = document.createElement('b'), detail = document.createElement('small');
+    title.textContent = name; detail.textContent = sub;
+    label.append(title, detail);
+    const cover = lists ? library.byId.get(item.track_ids[0])?.cover : item.cover;
+    const image = document.createElement(cover?.startsWith('/covers/') ? 'img' : 'span');
+    if (image.tagName === 'IMG') {
+      image.alt = ''; image.loading = 'lazy'; image.src = coverUrl(cover);
+    } else image.className = 'placeholder';
+    button.append(image, label);
+    button.onclick = () => {
+      if (lists) { playlist = item; $('#find').value = ''; showLibrary(); return; }
+      send('select', { id: item.id, playlist: playlist?.id });
+      sheet.close();
+    };
+    rows.append(button);
+  }
+  if (!rows.childElementCount) box.textContent = query ? 'No matches' : lists ? 'No playlists yet' : 'No songs yet';
+  else box.append(rows);
+}
+$('#browse').onclick = async () => {
+  const n = ++libraryRequest;
+  library = playlist = null; $('#find').value = '';
+  sheet.showModal(); showLibrary();
+  try {
+    const r = await fetch('library', { cache: 'no-store' });
+    if (!r.ok) throw new Error();
+    const data = await r.json();
+    if (n !== libraryRequest) return;
+    library = data; library.byId = new Map(data.tracks.map(t => [t.id, t]));
+    showLibrary();
+  } catch { if (n === libraryRequest) $('#results').textContent = 'Could not load library. Reopen to retry.'; }
+};
+$('#done').onclick = () => sheet.close();
+$('#find').oninput = showLibrary;
+for (const id of ['songs', 'lists', 'back']) $('#' + id).onclick = () => {
+  tab = id === 'songs' ? id : 'lists'; playlist = null; $('#find').value = ''; showLibrary();
+};
+
+/* Lyrics replace the artwork, keeping transport controls in reach. */
+let lyricId, lines = [], active = -1, following = true, retryLyrics, lyricRequest = 0;
+const pane = $('#lines');
+function followLine() {
+  if (!lines.length || $('#words').hidden) return;
+  const time = (out && loaded === st.id && audio.readyState >= 2 ? audio.currentTime : posNow()) + (st.lyricOffset || 0);
+  let index = active;
+  while (index >= 0 && lines[index].t > time) index--;
+  while (index + 1 < lines.length && lines[index + 1].t <= time) index++;
+  if (index === active) return;
+  pane.children[active]?.classList.remove('current');
+  active = index;
+  const line = pane.children[index];
+  if (!line) return;
+  line.classList.add('current');
+  if (following) pane.scrollTo({ top: line.offsetTop - (pane.clientHeight - line.offsetHeight) / 2,
+    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+}
+async function loadWords(action = '') {
+  clearTimeout(retryLyrics);
+  const id = lyricId = st.id, n = ++lyricRequest;
+  const pending = action === 'ai';
+  lines = []; active = -1; following = true;
+  $('#retime').hidden = $('#follow').hidden = true;
+  $('#refresh').disabled = true;
+  pane.textContent = pending ? 'Syncing lyrics...' : 'Loading lyrics...';
+  try {
+    const r = await fetch('lyrics?id=' + encodeURIComponent(id) + (pending ? '&ai=1' : ''),
+      { method: action ? 'POST' : 'GET', cache: 'no-store' });
+    if (!r.ok) throw new Error();
+    const data = await r.json();
+    if (n !== lyricRequest || st.id !== id) return;
+    if (data.ai === 'pending') {
+      retryLyrics = setTimeout(() => loadWords(), 2500);
+      pane.textContent = 'Syncing lyrics...';
+      return;
+    }
+    $('#retime').hidden = !data.ai || data.ai === 'nothing';
+    lines = (data.synced || []).filter(l => l.text && Number.isFinite(l.t));
+    if (!lines.length) {
+      pane.textContent = data.plain || ({ disabled: 'Lyrics are turned off in Settings.', instrumental: 'Instrumental', error: 'Could not load lyrics.' })[data.status] || 'No lyrics found.';
+      return;
+    }
+    pane.replaceChildren();
+    for (const line of lines) {
+      const b = document.createElement('button'); b.textContent = line.text;
+      b.onclick = () => send('seek', { to: Math.max(0, line.t - (st.lyricOffset || 0)) });
+      pane.append(b);
+    }
+    followLine();
+  } catch { if (n === lyricRequest) pane.textContent = 'Could not load lyrics. Try refreshing.'; }
+  finally { if (n === lyricRequest) $('#refresh').disabled = false; }
+}
+$('#lyrics').onclick = () => {
+  const open = $('#words').hidden;
+  $('#art').hidden = open; $('#words').hidden = !open;
+  $('#lyrics').setAttribute('aria-pressed', String(open));
+  $('#refresh').hidden = !open;
+  $('#follow').hidden = $('#retime').hidden = true;
+  if (open) loadWords();
+  else { clearTimeout(retryLyrics); lyricRequest++; }
+};
+pane.ontouchstart = pane.onwheel = () => { following = false; $('#follow').hidden = !lines.length; };
+$('#follow').onclick = () => { following = true; $('#follow').hidden = true; pane.children[active]?.classList.remove('current'); active = -1; followLine(); };
+$('#refresh').onclick = () => loadWords('refresh');
+$('#retime').onclick = () => loadWords('ai');
+$('#align').onclick = async () => {
+  await poll(true);
+  if (out && loaded === st?.id && audio.readyState) {
+    audio.currentTime = posNow();
+    $('#align').textContent = 'Audio resynced';
+    setTimeout(() => { $('#align').textContent = 'Resync audio'; }, 1500);
+  }
+};
+window.addEventListener('online', () => poll(true));
 poll(); tick();
