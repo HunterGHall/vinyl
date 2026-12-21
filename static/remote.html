@@ -11,15 +11,33 @@
 </head>
 <body>
 <main id="app">
-  <header class="top"><span class="brand">Vinyl</span><span class="dot" id="dot" title="Connection"></span></header>
+  <header class="top"><span class="brand">Vinyl <span class="dot" id="dot" title="Connection"></span></span>
+    <button id="browse" aria-haspopup="dialog">Library</button></header>
 
+  <dialog id="library" aria-label="Library">
+    <div class="sheet">
+      <div class="top"><button id="back" hidden>Back</button><strong id="heading">Library</strong><button id="done">Done</button></div>
+      <div id="tabs"><button id="songs">Songs</button><button id="lists">Playlists</button></div>
+      <input type="search" id="find" placeholder="Search" aria-label="Search library">
+      <div id="results"></div>
+    </div>
+  </dialog>
   <section id="empty" class="empty" hidden>
     <p class="big">Nothing is playing</p>
-    <p>Play a song in Vinyl on your computer, or start one here with the controls below.</p>
+    <p>Open Library to choose a song or playlist.</p>
   </section>
 
   <section id="deck" hidden>
     <div class="art" id="art"><div class="art-img" id="art-img"></div></div>
+    <section id="words" hidden>
+      <div id="lines"></div>
+    </section>
+    <div class="tools">
+      <button id="lyrics" aria-pressed="false" aria-controls="words">Lyrics</button>
+      <button id="follow" hidden>Follow</button>
+      <button id="refresh" hidden>Refresh</button>
+      <button id="retime" hidden>AI resync</button>
+    </div>
     <div class="meta"><h1 id="title">—</h1><p id="artist"></p></div>
     <div class="seek">
       <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
@@ -30,12 +48,13 @@
       <button id="prev" class="ic" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5v14M19 5v14l-10-7z" fill="currentColor"/></svg></button>
       <button id="play" class="play" aria-label="Play or pause"></button>
       <button id="next" class="ic" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M18 5v14M5 5v14l10-7z" fill="currentColor"/></svg></button>
-      <button id="repeat" class="ic" aria-label="Repeat"><svg viewBox="0 0 24 24"><path d="M4 11V9a3 3 0 0 1 3-3h13M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H4M7 21l-3-3 3-3"/></svg><i id="repeat-one">1</i></button>
+      <button id="repeat" class="ic" aria-label="Repeat"><svg viewBox="0 0 24 24"><path d="M4 11V9a3 3 0 0 1 3-3h13M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H4M7 21l-3-3 3-3"/><path id="repeat-one" d="M10.6 10.1 12.3 9v6" stroke-width="1.65"/></svg></button>
     </div>
   </section>
 
   <button id="out" class="out"><span class="out-t">Play on this phone</span><span class="out-s">The sound comes from your phone instead of the computer</span></button>
 
+  <button id="align" hidden>Resync audio</button>
   <section id="upnext" hidden>
     <h2>Up next</h2>
     <ul id="queue"></ul>
