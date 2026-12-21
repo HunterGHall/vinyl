@@ -20,7 +20,7 @@ from pathlib import Path
 from .. import library
 from ..base import store, util
 from ..base.store import lock, paths
-from ..system import deps
+from ..system import deps, python
 from . import lyrics
 
 VERSION = 1  # bump to redo every song after changing how timing is made
@@ -156,8 +156,18 @@ def _replace_links() -> None:
                 store.warn(f"AI sync couldn't unpack {name}: {e}")
 
 
+def _venv_works() -> bool:
+    """False for an environment whose Python has since been uninstalled: its python.exe is still there, but dead."""
+    try:
+        config = (_home() / "venv" / "pyvenv.cfg").read_text(encoding="utf-8")
+    except OSError:
+        return _python().is_file()
+    home = next((line.partition("=")[2].strip() for line in config.splitlines() if line.partition("=")[0].strip() == "home"), "")
+    return _python().is_file() and (not home or Path(home).is_dir() and any(Path(home).glob("python*")))
+
+
 def installed() -> bool:
-    return (_home() / "ready").is_file() and _python().is_file()
+    return (_home() / "ready").is_file() and _venv_works()
 
 
 def enabled() -> bool:
@@ -168,10 +178,12 @@ def _has_nvidia() -> bool:
     return shutil.which("nvidia-smi") is not None
 
 
-def _system_python():
-    if not getattr(sys, "frozen", False):
-        return sys.executable
-    return shutil.which("python") or shutil.which("py")
+def _base_python() -> str:
+    """The Python the environment is built from: our own private copy on Windows, so none has to be installed."""
+    if os.name == "nt":
+        _step(f"Downloading Python (about {python.SIZE_MB} MB)")
+        return str(python.fetch(_home() / "python"))
+    return sys.executable if not getattr(sys, "frozen", False) else shutil.which("python3")
 
 
 # ---------------- install ----------------
@@ -270,8 +282,6 @@ def status() -> dict:
     if not installed():
         if not _has_nvidia():
             reason = "Needs an NVIDIA graphics card."
-        elif not _system_python():
-            reason = "Needs Python 3.10 or newer installed."
         elif not deps.find("ffmpeg"):
             reason = "Needs ffmpeg. Install it from the Add Music page first."
     with _state_lock:
@@ -285,6 +295,16 @@ def status() -> dict:
             "quality": quality(), "recommended": recommend(hw["vram_mb"], hw["ram_gb"]), "hardware": hw,
             "levels": [{**level, "downloaded": downloaded(level["id"])} for level in LEVELS],
             "retime": len(below_quality()) if enabled() else 0}
+
+
+def beat_python():
+    """The add-on's Python if it can run the beat model, else None."""
+    packages = _home() / "venv" / ("Lib/site-packages" if os.name == "nt" else "lib")
+    return _python() if installed() and any(packages.glob("**/beat_this")) else None
+
+
+def models_dir() -> Path:
+    return _home() / "models"
 
 
 def _run(args: list) -> None:
@@ -313,10 +333,11 @@ def install() -> bool:
         try:
             (_home() / "ready").unlink(missing_ok=True)
             py = str(_python())
-            if not _python().is_file():
+            if not _venv_works():
+                shutil.rmtree(_home() / "venv", ignore_errors=True)
+                base = _base_python()
                 _step("Creating its environment")
-                # system packages are visible, so an existing PyTorch isn't downloaded twice
-                _run([_system_python(), "-m", "venv", "--system-site-packages", str(_home() / "venv")])
+                _run([base, "-m", "venv", str(_home() / "venv")])
             try:
                 _run([py, "-c", "import torch, torchaudio, sys; sys.exit(not torch.cuda.is_available())"])
             except RuntimeError:
@@ -325,6 +346,11 @@ def install() -> bool:
                       "--index-url", TORCH_INDEX])
             _step("Installing the audio tools")
             _run([py, "-m", "pip", "install", "demucs==4.0.1", "transformers"])
+            _step("Installing the beat finder")
+            try:  # only Ultra crossfade uses it, so lyric timing still installs without it
+                _run([py, "-m", "pip", "install", "beat-this", "tqdm", "einops", "soxr", "rotary-embedding-torch"])
+            except RuntimeError as e:
+                store.warn(f"The beat finder didn't install: {e}")
             _step("Downloading the models (about 450 MB)")
             _run([py, str(_worker_script()), "--setup"])
             (_home() / "ready").write_text(str(VERSION), encoding="utf-8")

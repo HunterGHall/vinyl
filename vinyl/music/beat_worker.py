@@ -1,5 +1,5 @@
-"""Prints the beat length (seconds) of one end of a song, using the Beat This! model. Runs in the experiment's own
-Python (ai/beat-this), so Vinyl itself never needs PyTorch.  Usage: beat_worker.py FILE intro|outro SECONDS"""
+"""Prints the beat length (seconds) of one end of a song, using the Beat This! model. Runs in the AI add-on's own
+Python, so Vinyl itself never needs PyTorch.  Usage: beat_worker.py FILE intro|outro SECONDS"""
 import subprocess
 import sys
 

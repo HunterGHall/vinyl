@@ -18,10 +18,8 @@ _worker = threading.Lock()
 
 
 def _model_python():
-    """The Python of the Beat This! experiment (ai/beat-this), or None. When it is there, Ultra takes its beat
-    from the model; delete that folder to go back."""
-    python = store.paths().base / "ai" / "beat-this" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    return python if python.is_file() else None
+    """The AI add-on's Python when it has the Beat This! model, else None. With it, Ultra takes its beat from the model."""
+    return aisync.beat_python()
 
 
 def _version(level):
@@ -31,10 +29,12 @@ def _version(level):
 
 def _model_beat(path, side, seconds):
     """The model's beat length, or None if it couldn't run (the simple estimate is then kept)."""
-    env = {**os.environ, "TORCH_HOME": str(store.paths().base / "ai" / "beat-this" / "models")}
-    try:
-        proc = subprocess.run([str(_model_python()), str(Path(__file__).with_name("beat_worker.py")), str(path), side,
-                               str(seconds)], env=env, capture_output=True, timeout=60, creationflags=util.NO_WINDOW)
+    bundled = getattr(sys, "_MEIPASS", None)
+    worker = Path(bundled) / "vinyl" / "music" / "beat_worker.py" if bundled else Path(__file__).with_name("beat_worker.py")
+    env = {**util._env(), "TORCH_HOME": str(aisync.models_dir())}  # _env also finds ffmpeg for it
+    try:  # the first run downloads the 8 MB model
+        proc = subprocess.run([str(_model_python()), str(worker), str(path), side, str(seconds)], env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120, creationflags=util.NO_WINDOW)
         if proc.returncode == 0:
             return float(proc.stdout.split()[-1])
         store.warn(f"Beat model failed: {proc.stderr.decode(errors='replace')[-300:]}")

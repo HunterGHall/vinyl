@@ -106,7 +106,8 @@ def _starts(path: Path) -> bool:
 def find(name: str):
     """Where `name` is installed: on PATH, or in one of the usual places."""
     on_path = [Path(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
-    for directory in on_path + extra_dirs():
+    # A pip-installed tool ("Python3xx\Scripts") stops working when that Python goes, so standalone copies come first.
+    for directory in sorted(on_path + extra_dirs(), key=lambda d: d.name.lower() == "scripts"):
         candidate = _exe(directory, name)
         if _is_file(candidate) and (name != "yt-dlp" or _starts(candidate)):
             return candidate
