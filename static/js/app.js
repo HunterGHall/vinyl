@@ -40,6 +40,7 @@ const ICON = {
   heartFill: '<svg viewBox="0 0 24 24"><path d="M12 20.5s-8.5-5-8.5-11.2A4.7 4.7 0 0 1 12 6.6a4.7 4.7 0 0 1 8.5 2.7c0 6.2-8.5 11.2-8.5 11.2z"/></svg>',
   more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z"/></svg>',
+  info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9" fill="none"/><path d="M12 11v5M12 7.8v.2"/></svg>',
   check: '<svg viewBox="0 0 24 24"><path d="m4 12.5 5 5L20 6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   shuffle: '<svg viewBox="0 0 24 24"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   repeat: '<svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -83,26 +84,71 @@ const hash32 = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h =
 const rng = seed => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const shuffled = (arr, r = Math.random) => { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
-/* One toast per message: repeating it (clicking "Check for updates" over and over) restarts the same toast instead of
-   stacking another. `retry` adds a Retry button (and keeps the toast up longer) for errors that can simply be tried again. */
-function toast(msg, { retry = null, undo = null } = {}) {
+// Keep each Undo independent. Repeated notices refresh their timer in place.
+function toast(msg, { retry = null, undo = null, icon = null } = {}) {
   const box = $('#toasts'), action = undo || retry;
-  // every Undo is its own toast: merging two would lose the first one's way back
-  let el = undo ? null : [...box.children].find(t => t.dataset.msg === msg);
-  if (el) { clearTimeout(el._t); el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; }
-  else {
-    el = document.createElement('div'); el.className = 'toast'; if (!undo) el.dataset.msg = msg;
-    const text = document.createElement('span'); text.textContent = msg; el.append(text);
-    box.append(el);
-    while (box.children.length > 4) box.firstElementChild.remove();
+  const previous = !undo && [...box.children].find(t => t.dataset.msg === msg && !t.inert);
+  if (previous) {
+    previous.refresh(action);
+    return;
   }
-  const old = el.querySelector('.toast-act'); if (old) old.remove();
-  if (action) {
-    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'toast-act'; btn.textContent = undo ? 'Undo' : 'Retry';
-    btn.onclick = () => { el.remove(); action(); };
-    el.append(btn); el.classList.add('has-act');
+  const el = document.createElement('div');
+  el.className = 'toast-slot';
+  const card = document.createElement('div');
+  card.className = 'toast';
+  el.appendChild(document.createElement('div')).append(card);
+  if (!undo) el.dataset.msg = msg;
+  const symbol = icon || (retry ? ICON.reload : undo ? ICON.trash : ICON.info);
+  card.innerHTML = `<span class="toast-icon" aria-hidden="true">${symbol}</span>
+    <span class="toast-text"></span>
+    <button class="toast-act" hidden></button>
+    <button class="toast-close" aria-label="Dismiss notification">${ICON.x}</button>`;
+  $('.toast-text', el).textContent = msg;
+  const button = $('.toast-act', el);
+  let timer, deadline, remaining;
+
+  function dismiss() {
+    if (el.inert) return;
+    clearTimeout(timer);
+    el.inert = true;
+    el.classList.add('leaving');
+    // Wait for the stack to close the gap, including interrupted entrances.
+    Promise.allSettled(el.getAnimations().map(animation => animation.finished))
+      .then(() => el.remove());
   }
-  el._t = setTimeout(() => el.remove(), undo ? 8000 : retry ? 7000 : 2800);
+  function pause() {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = null;
+    remaining = Math.max(1200, deadline - performance.now());
+  }
+  function resume() {
+    if (el.inert || timer || el.matches(':hover, :focus-within')) return;
+    deadline = performance.now() + remaining;
+    timer = setTimeout(dismiss, remaining);
+  }
+  el.dismiss = dismiss;
+  el.refresh = callback => {
+    pause();
+    remaining = callback ? 9000 : Math.min(7000, 3200 + msg.length * 20);
+    button.hidden = !callback;
+    button.textContent = callback ? (undo ? 'Undo' : 'Retry') : '';
+    button.onclick = callback ? () => { dismiss(); callback(); } : null;
+    resume();
+  };
+  el.onmouseenter = pause;
+  el.onmouseleave = resume;
+  el.addEventListener('focusin', pause);
+  el.addEventListener('focusout', () => queueMicrotask(resume));
+  $('.toast-close', el).onclick = dismiss;
+  box.append(el);
+  el.refresh(action);
+  // Prefer retiring a passive message over losing a pending action.
+  const visible = [...box.children].filter(t => !t.inert);
+  if (visible.length > 4) {
+    const oldest = visible.find(t => $('.toast-act', t).hidden) || visible[0];
+    oldest.dismiss();
+  }
 }
 
 /* ------------------------------------------------------------------ data */
@@ -155,7 +201,7 @@ async function toggleLike(id, force) {
   renderLibrary();
   try { await api(`/api/likes/${enc(id)}`, { method: want ? 'PUT' : 'DELETE' }); }
   catch (e) { if (want) S.likes.delete(id); else S.likes.set(id, Date.now() / 1000); syncHearts(); toast("Couldn't update Liked Songs", { retry: () => toggleLike(id, want) }); return; }
-  toast(want ? 'Added to Liked Songs' : 'Removed from Liked Songs');
+  toast(want ? 'Added to Liked Songs' : 'Removed from Liked Songs', { icon: want ? ICON.heartFill : ICON.check });
   if (route.name === 'liked') renderRoute(true);
 }
 
@@ -483,8 +529,8 @@ function toggleShuffle() {
   syncControls(); renderNP(); saveStateSoon();
 }
 
-function queueNext(ids) { P.userQ.unshift(...ids); toast(ids.length > 1 ? `${ids.length} songs play next` : 'Plays next'); renderNP(); if (route.name === 'queue') renderRoute(true); saveStateSoon(); }
-function queueEnd(ids) { P.userQ.push(...ids); toast(ids.length > 1 ? `${ids.length} songs added to queue` : 'Added to queue'); renderNP(); if (route.name === 'queue') renderRoute(true); saveStateSoon(); }
+function queueNext(ids) { P.userQ.unshift(...ids); toast(ids.length > 1 ? `${ids.length} songs play next` : 'Plays next', { icon: ICON.queue }); renderNP(); if (route.name === 'queue') renderRoute(true); saveStateSoon(); }
+function queueEnd(ids) { P.userQ.push(...ids); toast(ids.length > 1 ? `${ids.length} songs added to queue` : 'Added to queue', { icon: ICON.queue }); renderNP(); if (route.name === 'queue') renderRoute(true); saveStateSoon(); }
 
 function startRadio(t) {
   const ids = [t.id, ...similarTo(t, 25).map(x => x.id)];
@@ -1334,7 +1380,7 @@ function downloadPv(t) {
 async function addPv(t) {
   toast(`Adding ${t.title}…`);
   const real = await downloadPv(t);
-  if (real) { toast(`Added ${t.title}`); renderRoute(true); }
+  if (real) { toast(`Added ${t.title}`, { icon: ICON.check }); renderRoute(true); }
 }
 
 function heroHTML({ kind, title, art, meta, round, note = '' }) {
@@ -2139,7 +2185,7 @@ async function startJob(label, body, { quiet = false, retry } = {}) {
     }
   } catch (e) { job.status = 'error'; job.error = e.message; }
   renderJobs();
-  if (job.status === 'done') { if (!quiet) toast(`Added ${label}`); await loadAll(); renderLibrary(); if (['home', 'library', 'liked', 'artist', 'dz'].includes(route.name)) renderRoute(true); }
+  if (job.status === 'done') { if (!quiet) toast(`Added ${label}`, { icon: ICON.check }); await loadAll(); renderLibrary(); if (['home', 'library', 'liked', 'artist', 'dz'].includes(route.name)) renderRoute(true); }
   else toast(`Couldn't add ${label}`, { retry: retry || (() => startJob(label, body, { quiet })) });
   return job;
 }
@@ -2537,7 +2583,7 @@ async function copyText(text, done = 'Copied') {
     document.body.append(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove();
     if (!ok) { toast("Couldn't copy"); return; }
   }
-  toast(done);
+  toast(done, { icon: ICON.check });
 }
 function playlistPicker(ids, x, y) {
   const items = [{ head: 'Add to playlist' }, { label: 'New playlist', icon: ICON.plus, run: async () => { const pl = await newPlaylist(); if (pl) await addToPlaylist(pl.id, ids); } }];

@@ -476,10 +476,43 @@ body.has-sel .toasts{bottom:calc(var(--dockh) + 90px)}
 .chip{padding:8px 16px;border-radius:99px;background:var(--raise);font-size:13.5px;font-weight:600}
 .chip:hover{filter:brightness(1.15)}
 .chip.on{background:var(--text);color:#111}
-.toasts{position:fixed;left:calc(50% + var(--sidew) / 2);bottom:108px;transform:translateX(-50%);display:grid;gap:8px;z-index:70;justify-items:center;pointer-events:none}
-.toast.has-act{pointer-events:auto}
-.toast .toast-act{margin-left:14px;padding:0;font:inherit;font-weight:700;color:inherit;text-decoration:underline;cursor:pointer}
-.toast{background:rgba(245,245,247,.96);color:#111;font-weight:600;padding:10px 18px;border-radius:99px;box-shadow:0 10px 30px rgba(0,0,0,.5);animation:pop .25s ease-out;font-size:13.5px}
+.toasts{
+  position:fixed;left:calc(50% + var(--sidew) / 2);transform:translateX(-50%);z-index:70;
+  width:min(460px,calc(100vw - var(--sidew) - 48px));display:grid;grid-template-columns:minmax(0,1fr);
+  justify-items:center;pointer-events:none
+}
+/* Animate the reserved space as well as the card so neighboring notices glide. */
+.toast-slot{
+  display:grid;grid-template-rows:1fr;max-width:100%;padding-top:8px;
+  transition:grid-template-rows .38s cubic-bezier(.32,.72,.25,1),padding-top .38s ease-out
+}
+.toast-slot>div{min-height:0;display:flex;align-items:flex-end}
+.toast-slot.leaving{grid-template-rows:0fr;padding-top:0;transition-duration:.26s;transition-delay:.09s;transition-timing-function:ease-in-out}
+.toast{
+  display:flex;align-items:center;gap:12px;max-width:100%;padding:9px 9px 9px 16px;
+  color:var(--text);background:color-mix(in srgb,var(--raise) 92%,transparent);
+  border:1px solid var(--line);border-radius:16px;box-shadow:0 6px 24px #0003,0 1px 4px #0001;
+  backdrop-filter:blur(20px);font-size:14px;font-weight:500;pointer-events:auto;
+  transform-origin:bottom center;
+  transition:opacity .24s ease-out,transform .4s cubic-bezier(.22,1,.36,1)
+}
+.toast-text{min-width:0;overflow-wrap:anywhere;line-height:1.4}
+.toast-icon,.toast-close{display:grid;place-items:center;flex:none}
+.toast-icon svg{width:19px;height:19px}
+.toast-act{height:30px;padding:0 12px;border-radius:9px;font-size:13px;font-weight:600;background:var(--selection)}
+.toast-act:hover{background:var(--text);color:var(--bg)}
+.toast-close{width:30px;height:30px;border-radius:9px;color:var(--dim);padding:0}
+.toast-close svg{width:16px;height:16px}
+.toast-close:hover{background:var(--hover);color:var(--text)}
+.toast-slot.leaving .toast{
+  pointer-events:none;opacity:0;transform:translateY(10px) scale(.97);
+  transition:opacity .18s ease-in,transform .26s ease-in
+}
+@starting-style{
+  .toast-slot{grid-template-rows:0fr;padding-top:0}
+  .toast{opacity:0;transform:translateY(20px) scale(.95)}
+}
+@media(prefers-reduced-transparency:reduce){.toast{background:var(--raise);backdrop-filter:none}}
 @keyframes pop{from{opacity:0;transform:translateY(10px)}}
 
 @media(max-width:920px){
@@ -708,7 +741,7 @@ body.playing .rv-disc,body.playing[data-spincover=on] .rv-label{animation-play-s
   .menu{background:rgba(250,250,252,.97);box-shadow:0 18px 48px rgba(0,0,0,.18)}
   .modal{background:#fff;box-shadow:0 28px 70px rgba(0,0,0,.25)}
   .modal-wrap{background:rgba(0,0,0,.25)}
-  .toast{background:rgba(38,38,42,.96);color:#fff}
+  .toast{background:var(--bg)}
   .dropzone{background:rgba(255,255,255,.82);border-color:rgba(0,0,0,.25)}
   .uptray{background:rgba(250,250,252,.97)}
   .wincontrols button:hover{background:rgba(0,0,0,.08)}
