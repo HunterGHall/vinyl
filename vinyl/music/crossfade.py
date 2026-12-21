@@ -1,11 +1,13 @@
 """Small, CPU-only profiles of the two ends of a local track, saved in the database once worked out."""
 import array
 import math
+import os
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
-from ..base import db, util
+from ..base import db, store, util
 from . import aisync
 
 # Window length, envelope resolution, and PCM sample rate.
@@ -15,11 +17,37 @@ VERSION = 1  # raise when the analysis changes, so saved results are worked out 
 _worker = threading.Lock()
 
 
+def _model_python():
+    """The Python of the Beat This! experiment (ai/beat-this), or None. When it is there, Ultra takes its beat
+    from the model; delete that folder to go back."""
+    python = store.paths().base / "ai" / "beat-this" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return python if python.is_file() else None
+
+
+def _version(level):
+    """Which analysis a saved result came from, so switching the model on or off works it out again."""
+    return VERSION + 100 if level == "ultra" and _model_python() else VERSION
+
+
+def _model_beat(path, side, seconds):
+    """The model's beat length, or None if it couldn't run (the simple estimate is then kept)."""
+    env = {**os.environ, "TORCH_HOME": str(store.paths().base / "ai" / "beat-this" / "models")}
+    try:
+        proc = subprocess.run([str(_model_python()), str(Path(__file__).with_name("beat_worker.py")), str(path), side,
+                               str(seconds)], env=env, capture_output=True, timeout=60, creationflags=util.NO_WINDOW)
+        if proc.returncode == 0:
+            return float(proc.stdout.split()[-1])
+        store.warn(f"Beat model failed: {proc.stderr.decode(errors='replace')[-300:]}")
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as e:
+        store.warn(f"Beat model failed: {e}")
+    return None
+
+
 def _saved(path, stat, level, side):
     row = db.connection().execute(
         "SELECT strength, beat FROM crossfade WHERE track_id = ? AND level = ? AND side = ?"
         " AND mtime = ? AND size = ? AND version = ?",
-        (path.name, level, side, stat.st_mtime_ns, stat.st_size, VERSION)).fetchone()
+        (path.name, level, side, stat.st_mtime_ns, stat.st_size, _version(level))).fetchone()
     return {"strength": row["strength"], "beat": row["beat"]} if row else None
 
 
@@ -32,12 +60,21 @@ def profile(path, level, side):
     if aisync.busy():
         return {}
     with _worker:
-        result = _saved(path, stat, level, side) or _read(path, level, side)
+        result = _saved(path, stat, level, side)
+        if result:
+            return result
+        result, version = _read(path, level, side), _version(level)
+        if result and version != VERSION:
+            beat = _model_beat(path, side, LEVELS[level][0])
+            if beat is None:
+                version = VERSION - 1  # not the model's answer: try it again next time
+            else:
+                result["beat"] = beat
         if result:
             conn = db.connection()
             with conn:
                 conn.execute("INSERT OR REPLACE INTO crossfade VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                             (path.name, level, side, stat.st_mtime_ns, stat.st_size, VERSION,
+                             (path.name, level, side, stat.st_mtime_ns, stat.st_size, version,
                               result["strength"], result["beat"]))
         return result
 
