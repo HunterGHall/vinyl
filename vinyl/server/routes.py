@@ -16,7 +16,7 @@ from ..base import qr, store, util
 from ..base.store import lock, paths
 from ..library import importer, tools
 from ..music import aisync, crossfade, discover, download, lyrics
-from ..system import deps, discord, mediakeys, opener, remote, smtc, update
+from ..system import control, deps, discord, mediakeys, opener, remote, smtc, update
 
 MAX_BODY = 10_000_000
 
@@ -711,6 +711,17 @@ def route(req: Request) -> Response:
         case ("GET", ["api", "search"]):
             return search(req)
 
+        # ---- control by other programs on this computer ----
+        case ("POST", ["api", "control"]):
+            state = control.send(req.obj())
+            return ok(state) if state is not None else err(409, "The Vinyl window isn't answering")
+        case ("GET", ["api", "control", "poll"]):
+            return ok({"commands": control.take(20)})
+        case ("POST", ["api", "control", "result"]):
+            body = req.obj()
+            control.answer(body.get("n"), body.get("state"))
+            return empty()
+
         # ---- this computer ----
         case ("GET", ["api", "media", "poll"]):  # long-poll for media key presses
             if not mediakeys.enabled():
@@ -784,10 +795,22 @@ def route(req: Request) -> Response:
 # ---------------- server ----------------
 
 
+def from_this_app(headers) -> bool:
+    """False for requests made by other websites. Any page open in a browser can send requests to
+    127.0.0.1, but the browser labels them with that page's Origin, or with its host name if it
+    pointed its own domain here. Programs that aren't browsers send no Origin."""
+    host = headers.get("Host") or ""
+    if host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+        return False
+    origin = headers.get("Origin")
+    return origin is None or origin == f"http://{host}"
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 120
     uploads = True  # the phone remote's server takes no uploads
+    local_only = True  # the phone remote is reached over Wi-Fi, and has its secret instead
     router = staticmethod(route)
 
     def log_message(self, *args):  # requests are not logged
@@ -808,6 +831,10 @@ class Handler(BaseHTTPRequestHandler):
             length = max(int(self.headers.get("Content-Length") or 0), 0)
         except ValueError:
             length = 0
+        if self.local_only and not from_this_app(self.headers):
+            self.close_connection = True  # the body was never read
+            self._send(err(403, "Refused: this request came from another website"))
+            return
         try:
             if self.command == "POST" and path == "/api/upload" and self.uploads:
                 # a song from the user's computer can be large: stream it to disk
@@ -951,6 +978,7 @@ def remote_route(req: Request) -> Response:
 
 class RemoteHandler(Handler):
     uploads = False
+    local_only = False
     router = staticmethod(remote_route)
 
 

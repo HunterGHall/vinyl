@@ -847,8 +847,9 @@ def _dir_stamp(path: Path) -> int:
 
 
 def library_sig() -> str:
-    """Changes when songs are added, removed or renamed, but not when only play counts change."""
-    return f"{_dir_stamp(paths().library)}-{_dir_stamp(paths().covers)}-{store.META_VERSION.value}"
+    """Changes when songs are added, removed or renamed, or playlists change (other programs can
+    edit them through the API), but not when only play counts change."""
+    return f"{_dir_stamp(paths().library)}-{_dir_stamp(paths().covers)}-{_dir_stamp(paths().playlists)}-{store.META_VERSION.value}"
 
 
 def library_json() -> bytes:

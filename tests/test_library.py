@@ -9,7 +9,8 @@ from unittest import mock
 from vinyl import library
 from vinyl.base import db, store, util
 from vinyl.music import aisync, download, lyrics
-from vinyl.system import deps, thumbbar
+from vinyl.server import routes
+from vinyl.system import control, deps, thumbbar
 
 
 class LibraryTests(unittest.TestCase):
@@ -115,6 +116,25 @@ class LibraryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_playlist_changes_change_the_signature(self):
+        before = library.library_sig()
+        library.create_playlist_record("New")
+        self.assertNotEqual(library.library_sig(), before)
+
+
+class LocalServerTests(unittest.TestCase):
+    def test_other_websites_are_refused(self):
+        ok = routes.from_this_app
+        self.assertTrue(ok({"Host": "127.0.0.1:8735"}))
+        self.assertTrue(ok({"Host": "127.0.0.1:8735", "Origin": "http://127.0.0.1:8735"}))
+        self.assertFalse(ok({"Host": "127.0.0.1:8735", "Origin": "https://example.com"}))
+        self.assertFalse(ok({"Host": "127.0.0.1:8735", "Origin": "null"}))
+        self.assertFalse(ok({"Host": "evil.example:8735"}))
+
+    def test_a_command_nobody_collects_is_dropped(self):
+        self.assertIsNone(control.send({"cmd": "pause"}, timeout=0.01))
+        self.assertEqual(control.take(0), [])
 
 
 class LyricsTests(unittest.TestCase):

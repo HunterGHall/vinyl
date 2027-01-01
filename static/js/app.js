@@ -810,6 +810,49 @@ async function remoteLoop() {
   }
   remote.loop = false;
 }
+/* Other programs on this computer drive the player through /api/control (vinyl/system/control.py). */
+async function control(c) {
+  const wanted = Array.isArray(c.ids) ? c.ids : [];
+  if (c.cmd === 'refresh' || wanted.some(id => !S.by.has(id))) { // changed from outside: reload before using it
+    await loadAll(); renderLibrary();
+    if (route.name !== 'settings') renderRoute(true);
+  }
+  const ids = wanted.filter(id => S.by.has(id));
+  switch (c.cmd) {
+    case 'play':
+      if (ids.length) setContext(c.shuffle ? shuffled(ids) : ids, 0, { shuffle: !!c.shuffle, label: c.label || 'Your library' });
+      else if (!P.cur) togglePlay();
+      else await audio.play().catch(() => { });
+      break;
+    case 'pause': audio.pause(); break;
+    case 'next': next(false); break;
+    case 'prev': prev(); break;
+    case 'seek': if (Number.isFinite(c.to) && audio.duration) audio.currentTime = Math.max(0, Math.min(audio.duration, c.to)); break;
+    case 'volume': if (Number.isFinite(c.level)) { P.vol = Math.round(Math.max(0, Math.min(100, c.level))); applyVolume(); lsSet('vinyl.vol', P.vol); } break;
+    case 'shuffle': if (!!c.on !== P.shuffle) toggleShuffle(); break;
+    case 'repeat': if (['off', 'all', 'one'].includes(c.mode)) { P.repeat = c.mode; syncControls(); saveStateSoon(); } break;
+    case 'queue_next': if (ids.length) queueNext(ids); break;
+    case 'queue_end': if (ids.length) queueEnd(ids); break;
+    case 'clear_queue': P.userQ = []; renderNP(); if (route.name === 'queue') renderRoute(true); saveStateSoon(); break;
+    case 'like': for (const id of ids) await toggleLike(id, c.on !== false); break;
+    case 'settings': await loadSettings(); applyVolume(); break;
+  }
+}
+async function controlLoop() {
+  for (;;) {
+    try {
+      const { commands } = await api('/api/control/poll');
+      for (const c of commands) {
+        try { await control(c); } catch (e) { console.error(e); }
+        await new Promise(done => setTimeout(done, 300)); // let playback settle before describing it
+        await api('/api/control/result', { method: 'POST', body: { n: c.n, state: {
+          playing: !audio.paused, song: P.cur?.id || null, position: audio.currentTime || 0, volume: P.vol, shuffle: P.shuffle,
+          repeat: P.repeat, label: P.label, up_next: [...P.userQ, ...P.order.slice(P.pos + 1)].slice(0, 20),
+        } } });
+      }
+    } catch { await new Promise(done => setTimeout(done, 5000)); }
+  }
+}
 async function phoneDialog() {
   let s;
   try { s = await api('/api/remote', { method: 'POST', body: { enabled: true } }); } catch (e) { toast(e.message); return; }
@@ -3505,12 +3548,13 @@ const skeletonHTML = () => `<div class="skel"><div class="skel-title"></div><div
   else applyData(fresh); // same on screen: just refresh the numbers (plays, durations) without redrawing
 
   setTimeout(mediaKeyLoop, 1500); // after the first screen is up
+  controlLoop();
   setTimeout(async () => { await showWhatsNew(); checkForUpdate(); }, 2500); // What's new (once after an update), then look for a newer release // ask GitHub whether there is a newer release
-  setInterval(async () => { // pick up songs added or renamed outside the app (downloads finishing, new files)
+  setInterval(async () => { // pick up songs and playlists changed outside the app (downloads finishing, new files)
     if (document.hidden) return;
     const sig = await fetchSig();
     if (!sig || sig === S.libSig) return; // nothing changed: no download, no redraw
     await loadAll(); renderLibrary();
-    if (['home', 'library', 'albums', 'album'].includes(route.name)) renderRoute(true);
+    if (['home', 'library', 'albums', 'album', 'playlist', 'playlists'].includes(route.name)) renderRoute(true);
   }, 30000);
 })();
